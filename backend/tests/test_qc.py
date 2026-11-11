@@ -241,3 +241,14 @@ def test_leading_zero_sample_ids_are_preserved(tmp_path):
     assert report["passed"] is True
     assert list(matrix.index) == sample_ids
     assert list(matrix.columns) == ["000123", "000456"]
+
+
+def test_large_fractional_counts_are_not_rounded_into_valid_raw_counts(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    counts = pd.read_csv(count_path)
+    counts.loc[0, "C1"] = 100000.1
+    counts.to_csv(count_path, index=False)
+
+    report, _, _ = inspect_count_matrix(count_path, metadata_path, _config())
+    assert report["passed"] is False
+    assert any("non-integer" in item for item in report["blockers"])
