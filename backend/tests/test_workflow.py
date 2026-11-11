@@ -42,3 +42,36 @@ def test_langchain_call_limit_middleware_is_available():
 
     assert model_limit is not None
     assert tool_limit is not None
+
+
+def test_langgraph_interrupt_can_be_resumed_with_same_thread_id():
+    from typing import Any, TypedDict
+
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import Command, interrupt
+
+    class ApprovalState(TypedDict, total=False):
+        result: str
+
+    def approval_node(_state: ApprovalState) -> dict[str, str]:
+        decision: Any = interrupt({"kind": "approval"})
+        return {"result": "approved" if decision.get("approved") else "rejected"}
+
+    builder = StateGraph(ApprovalState)
+    builder.add_node("approval", approval_node)
+    builder.add_edge(START, "approval")
+    builder.add_edge("approval", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+
+    config = {"configurable": {"thread_id": "approval-regression-test"}}
+    paused = graph.invoke({}, config=config)
+
+    assert "__interrupt__" in paused
+    assert graph.get_state(config).next == ("approval",)
+
+    resumed = graph.invoke(
+        Command(resume={"approved": True}),
+        config=config,
+    )
+    assert resumed["result"] == "approved"

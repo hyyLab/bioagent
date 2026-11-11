@@ -197,3 +197,16 @@ def test_counts_outside_int64_range_are_blocked(tmp_path):
     report, _, _ = inspect_count_matrix(count_path, metadata_path, _config())
     assert report["passed"] is False
     assert any("64-bit integer range" in item for item in report["blockers"])
+
+
+def test_batch_labels_are_trimmed_before_design_validation(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    metadata = pd.read_csv(metadata_path)
+    metadata["batch"] = [" B1 ", "B1", " B2 ", "B2 "]
+    metadata.to_csv(metadata_path, index=False)
+
+    report, _, aligned_metadata = inspect_count_matrix(
+        count_path, metadata_path, _config(batch_column="batch")
+    )
+    assert report["passed"] is True
+    assert set(aligned_metadata["batch"].astype(str)) == {"B1", "B2"}

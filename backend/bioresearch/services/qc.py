@@ -97,6 +97,11 @@ def load_counts_and_metadata(
     if metadata[config.condition_column].eq("").any():
         raise MatrixValidationError("Condition labels contain empty values.")
 
+    if config.batch_column and config.batch_column in metadata.columns:
+        metadata[config.batch_column] = (
+            metadata[config.batch_column].astype("string").str.strip()
+        )
+
     return counts, metadata
 
 
