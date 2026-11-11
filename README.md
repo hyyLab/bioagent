@@ -305,6 +305,7 @@ Changing DATABASE_URL from SQLite to a supported SQLAlchemy database URL is poss
 | GET | /api/tasks/{id} | Task status and structured state |
 | POST | /api/tasks/{id}/approve | Resume after human approval or rejection |
 | POST | /api/tasks/{id}/cancel | Cancel or request cancellation |
+| POST | /api/tasks/{id}/retry | Create a new Count Matrix task from an interrupted/failed task |
 | GET | /api/tasks/{id}/events | Structured event history |
 | GET | /api/tasks/{id}/events/stream | Server-Sent Events stream |
 | GET | /api/tasks/{id}/agents | Latest event/status per Agent |
