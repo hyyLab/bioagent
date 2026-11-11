@@ -13,5 +13,5 @@ def test_report_does_not_overstate_literature_evidence():
         review={"passed": True, "findings": []},
     )
     assert "not an R" in report
-    assert "abstract-level" in report
+    assert "abstract-level retrieval only" in report
     assert "No genes met" in report
