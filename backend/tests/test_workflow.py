@@ -22,6 +22,7 @@ def test_langgraph_workflow_compiles_with_expected_stages():
         "supervisor",
         "planner",
         "data_qc",
+        "fastq_qc",
         "approval",
         "workflow_execution",
         "biology_evidence",
