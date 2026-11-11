@@ -13,6 +13,7 @@ def build_markdown_report(
     enrichment: dict[str, Any],
     literature: list[dict[str, Any]],
     review: dict[str, Any],
+    literature_summary: dict[str, Any] | None = None,
 ) -> str:
     contrast = analysis.get("contrast") or {}
     lines = [
@@ -146,6 +147,29 @@ def build_markdown_report(
             [
                 "No PubMed abstracts were retrieved. This can mean the service was disabled, "
                 "unavailable, or the search returned no records; inspect the task events for details.",
+                "",
+            ]
+        )
+
+    literature_assessment = (literature_summary or {}).get("llm_evidence_assessment")
+    assessment_status = (literature_summary or {}).get("llm_assessment_status", "not_available")
+    lines.extend(["### LLM-assisted evidence assessment", ""])
+    if literature_assessment:
+        lines.extend(
+            [
+                str(literature_assessment),
+                "",
+                "This is a model-generated synthesis of the returned enrichment results and retrieved abstracts. "
+                "It has not been independently validated. Check each cited PMID/DOI and the original study "
+                "context before using it as scientific evidence.",
+                "",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                f"No model-generated assessment was recorded (status: {assessment_status}). "
+                "The source records and deterministic enrichment results above remain the available evidence.",
                 "",
             ]
         )
