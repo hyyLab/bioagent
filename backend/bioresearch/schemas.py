@@ -115,8 +115,11 @@ class TaskCreate(BaseModel):
                 raise ValueError("Count matrix tasks require counts_dataset_id and metadata_dataset_id.")
             if self.analysis_config is None:
                 raise ValueError("analysis_config is required for count matrix tasks.")
-        if self.input_type == "fastq" and not self.fastq_dataset_ids:
-            raise ValueError("FASTQ tasks require at least one uploaded FASTQ dataset.")
+        if self.input_type == "fastq":
+            if not self.fastq_dataset_ids:
+                raise ValueError("FASTQ tasks require at least one uploaded FASTQ dataset.")
+            if not self.metadata_dataset_id:
+                raise ValueError("FASTQ tasks require a sample metadata dataset.")
         return self
 
 
