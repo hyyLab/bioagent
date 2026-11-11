@@ -38,7 +38,9 @@ export const api = {
   approve: (taskId: string, approved: boolean, comment: string) =>
     request<ResearchTask>(\`/api/tasks/\${taskId}/approve\`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved, comment }) }),
   cancel: (taskId: string) =>
-    request<ResearchTask>(\`/api/tasks/\${taskId}/cancel\`, { method: "POST" }),
+    request<ResearchTask>(`/api/tasks/${taskId}/cancel`, { method: "POST" }),
+  retry: (taskId: string) =>
+    request<ResearchTask>(`/api/tasks/${taskId}/retry`, { method: "POST" }),
   events: (taskId: string) => request<AgentEvent[]>(\`/api/tasks/\${taskId}/events\`),
   results: (taskId: string) => request<ResultRecord[]>(\`/api/tasks/\${taskId}/results\`),
   evidence: (taskId: string) => request<EvidenceRecord[]>(\`/api/tasks/\${taskId}/evidence\`),
