@@ -122,12 +122,14 @@ class TaskWorker:
                 db.close()
 
     def _mark_failure(self, task_id: str, exc: Exception) -> None:
+        was_cancelled = False
         db = SessionLocal()
         try:
             task = db.get(ResearchTask, task_id)
             if task is None:
                 return
             if task.task_status == "cancel_requested":
+                was_cancelled = True
                 task.task_status = "cancelled"
                 task.current_stage = "cancelled"
                 task.error_message = "Task cancelled at a workflow stage boundary."
@@ -146,9 +148,13 @@ class TaskWorker:
             record_event(
                 task_id,
                 "SupervisorAgent",
-                "agent_failed",
-                output_summary={"error_type": type(exc).__name__},
-                status="failed",
+                "agent_cancelled" if was_cancelled else "agent_failed",
+                output_summary={
+                    "reason": "User requested cancellation at a workflow stage boundary."
+                    if was_cancelled else "Unhandled workflow exception.",
+                    "error_type": None if was_cancelled else type(exc).__name__,
+                },
+                status="cancelled" if was_cancelled else "failed",
             )
         except Exception:
             logger.exception("Failed to persist task failure event for %s", task_id)
