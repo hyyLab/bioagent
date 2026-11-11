@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import select, update
 
 from bioresearch.db import SessionLocal
-from bioresearch.models import ResearchTask
+from bioresearch.models import AgentEvent, ResearchTask
 
 logger = logging.getLogger(__name__)
 
@@ -180,11 +180,42 @@ class TaskWorker:
                 select(ResearchTask).where(ResearchTask.task_status == "running")
             ).scalars().all()
             for task in interrupted:
+                previous_stage = task.current_stage
                 task.task_status = "interrupted"
                 task.current_stage = "interrupted"
                 task.error_message = (
                     "The backend stopped while this task was running. It was not automatically "
                     "replayed; inspect its event history before deciding whether to retry."
+                )
+                db.add(
+                    AgentEvent(
+                        task_id=task.id,
+                        agent_name="SupervisorAgent",
+                        event_type="task_interrupted_after_restart",
+                        input_summary={"previous_stage": previous_stage},
+                        output_summary={"status": "interrupted", "automatic_replay": False},
+                        status="interrupted",
+                    )
+                )
+
+            pending_cancellations = db.execute(
+                select(ResearchTask).where(ResearchTask.task_status == "cancel_requested")
+            ).scalars().all()
+            for task in pending_cancellations:
+                task.task_status = "cancelled"
+                task.current_stage = "cancelled"
+                task.error_message = (
+                    "Cancellation was pending when the backend stopped; no automatic replay occurred."
+                )
+                db.add(
+                    AgentEvent(
+                        task_id=task.id,
+                        agent_name="SupervisorAgent",
+                        event_type="task_cancelled_after_restart",
+                        input_summary={"reason": "pending cancellation at shutdown"},
+                        output_summary={"status": "cancelled"},
+                        status="cancelled",
+                    )
                 )
             db.commit()
         finally:
