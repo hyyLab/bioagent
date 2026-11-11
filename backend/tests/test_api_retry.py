@@ -79,9 +79,12 @@ def test_retry_creates_a_new_count_matrix_task(status):
 
         assert retried.id != source.id
         assert retried.task_status == "queued"
-        assert retried.counts_dataset_id == counts.id
-        assert retried.metadata_dataset_id == metadata.id
-        assert retried.analysis_config["control_group"] == "Control"
+
+        persisted_retry = db.get(ResearchTask, retried.id)
+        assert persisted_retry is not None
+        assert persisted_retry.counts_dataset_id == counts.id
+        assert persisted_retry.metadata_dataset_id == metadata.id
+        assert persisted_retry.analysis_config["control_group"] == "Control"
 
         retry_event = db.execute(
             select(AgentEvent).where(

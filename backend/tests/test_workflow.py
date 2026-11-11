@@ -5,7 +5,7 @@ def test_fastapi_application_imports_and_exposes_health_route():
     from bioresearch.api import app
 
     assert app.title == "BioResearch Agent API"
-    paths = {route.path for route in app.routes}
+    paths = set(app.openapi()["paths"])
     assert "/api/health" in paths
     assert "/api/tasks/{task_id}/events/stream" in paths
     assert "/api/tasks/{task_id}/results/table" in paths

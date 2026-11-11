@@ -190,8 +190,8 @@ def test_zero_library_size_blocks_differential_analysis(tmp_path):
 
 def test_counts_outside_int64_range_are_blocked(tmp_path):
     count_path, metadata_path = _write_dataset(tmp_path)
-    counts = pd.read_csv(count_path)
-    counts.loc[0, "C1"] = 1e20
+    counts = pd.read_csv(count_path, dtype=str, keep_default_na=False)
+    counts.loc[0, "C1"] = "100000000000000000000"
     counts.to_csv(count_path, index=False)
 
     report, _, _ = inspect_count_matrix(count_path, metadata_path, _config())
@@ -245,8 +245,8 @@ def test_leading_zero_sample_ids_are_preserved(tmp_path):
 
 def test_large_fractional_counts_are_not_rounded_into_valid_raw_counts(tmp_path):
     count_path, metadata_path = _write_dataset(tmp_path)
-    counts = pd.read_csv(count_path)
-    counts.loc[0, "C1"] = 100000.1
+    counts = pd.read_csv(count_path, dtype=str, keep_default_na=False)
+    counts.loc[0, "C1"] = "100000.1"
     counts.to_csv(count_path, index=False)
 
     report, _, _ = inspect_count_matrix(count_path, metadata_path, _config())
