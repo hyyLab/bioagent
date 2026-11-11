@@ -3,13 +3,21 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=10000)
     organism: str | None = Field(default=None, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def trim_project_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Project name cannot be empty.")
+        return normalized
 
 
 class ProjectOut(BaseModel):
@@ -38,11 +46,26 @@ class DatasetOut(BaseModel):
 
 
 class AnalysisConfig(BaseModel):
-    sample_id_column: str = "sample_id"
-    condition_column: str = "condition"
+    sample_id_column: str = Field(default="sample_id", min_length=1, max_length=100)
+    condition_column: str = Field(default="condition", min_length=1, max_length=100)
     control_group: str = Field(min_length=1, max_length=100)
     treatment_group: str = Field(min_length=1, max_length=100)
-    batch_column: str | None = None
+    batch_column: str | None = Field(default=None, max_length=100)
+
+    @field_validator("sample_id_column", "condition_column", "control_group", "treatment_group")
+    @classmethod
+    def trim_required_labels(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Column and group names cannot be empty.")
+        return normalized
+
+    @field_validator("batch_column")
+    @classmethod
+    def trim_optional_batch_column(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
     counts_kind: Literal["raw_counts", "tpm", "fpkm", "salmon_quant", "unknown"] = "unknown"
     raw_counts_provenance_confirmed: bool = False
     matrix_orientation: Literal["genes_by_samples", "samples_by_genes"] = "genes_by_samples"
@@ -60,8 +83,24 @@ class AnalysisConfig(BaseModel):
 
 class TaskCreate(BaseModel):
     project_id: str
-    task_name: str = Field(default="Bulk RNA-seq analysis", max_length=200)
+    task_name: str = Field(default="Bulk RNA-seq analysis", min_length=1, max_length=200)
     research_question: str = Field(min_length=10, max_length=10000)
+
+    @field_validator("task_name")
+    @classmethod
+    def trim_task_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Task name cannot be empty.")
+        return normalized
+
+    @field_validator("research_question")
+    @classmethod
+    def trim_research_question(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 10:
+            raise ValueError("Research question must contain at least 10 non-whitespace characters.")
+        return normalized
     input_type: Literal["count_matrix", "fastq"] = "count_matrix"
     counts_dataset_id: str | None = None
     metadata_dataset_id: str | None = None
