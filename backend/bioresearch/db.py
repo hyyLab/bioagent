@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from bioresearch.config import get_settings
+from bioresearch.config import PROJECT_ROOT, get_settings
 
 
 class Base(DeclarativeBase):
@@ -25,7 +25,7 @@ def _build_engine() -> Engine:
             raw_path = url.removeprefix("sqlite:///")
             db_path = Path(raw_path)
             if not db_path.is_absolute():
-                db_path = (Path.cwd() / db_path).resolve()
+                db_path = (PROJECT_ROOT / db_path).resolve()
             db_path.parent.mkdir(parents=True, exist_ok=True)
             url = f"sqlite:///{db_path.as_posix()}"
         connect_args = {"check_same_thread": False, "timeout": 30}
