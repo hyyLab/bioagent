@@ -683,6 +683,7 @@ function TraceView({ events }: { events: AgentEvent[] }) {
               <div className="timeline-content">
                 <div className="timeline-top"><strong>{event.agent_name}</strong><time>{formatDate(event.created_at)}</time><span className={\`event-status \${event.status}\`}>{event.status}</span></div>
                 <div className="timeline-event">{event.event_type.replaceAll("_", " ")} {event.tool_name && <span>· Tool: <code>{event.tool_name}</code></span>}</div>
+                {Object.keys(event.input_summary ?? {}).length > 0 && <details><summary>Tool inputs / task context</summary><pre>{JSON.stringify(event.input_summary, null, 2)}</pre></details>}
                 {Object.keys(event.output_summary ?? {}).length > 0 && <details><summary>Observation / output summary</summary><pre>{JSON.stringify(event.output_summary, null, 2)}</pre></details>}
                 {event.duration_ms !== null && <small className="duration">{event.duration_ms} ms</small>}
               </div>
