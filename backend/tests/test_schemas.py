@@ -71,3 +71,16 @@ def test_fastq_task_accepts_fastq_files_with_sample_metadata():
 
     assert task.fastq_dataset_ids == ["fastq-id"]
     assert task.metadata_dataset_id == "metadata-id"
+
+
+
+def test_fastq_task_rejects_duplicate_dataset_ids():
+    with pytest.raises(ValidationError, match="must be unique"):
+        TaskCreate(
+            project_id="project-id",
+            task_name="FASTQ preflight",
+            research_question="Validate these sequencing files.",
+            input_type="fastq",
+            fastq_dataset_ids=["fastq-id", "fastq-id"],
+            metadata_dataset_id="metadata-id",
+        )
