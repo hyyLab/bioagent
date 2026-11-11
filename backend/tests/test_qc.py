@@ -175,3 +175,25 @@ def test_single_level_batch_column_is_blocked(tmp_path):
     )
     assert report["passed"] is False
     assert any("fewer than two observed levels" in item for item in report["blockers"])
+
+
+def test_zero_library_size_blocks_differential_analysis(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    counts = pd.read_csv(count_path)
+    counts.loc[counts.columns[1:], "C1"] = 0
+    counts.to_csv(count_path, index=False)
+
+    report, _, _ = inspect_count_matrix(count_path, metadata_path, _config())
+    assert report["passed"] is False
+    assert any("zero total counts" in item for item in report["blockers"])
+
+
+def test_counts_outside_int64_range_are_blocked(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    counts = pd.read_csv(count_path)
+    counts.loc[0, "C1"] = 1e20
+    counts.to_csv(count_path, index=False)
+
+    report, _, _ = inspect_count_matrix(count_path, metadata_path, _config())
+    assert report["passed"] is False
+    assert any("64-bit integer range" in item for item in report["blockers"])
