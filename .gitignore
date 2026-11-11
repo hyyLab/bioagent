@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Node / frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Runtime data (never commit credentials or user data)
+.env
+storage/
+.build/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Editors
+.vscode/
+.idea/
+.DS_Store

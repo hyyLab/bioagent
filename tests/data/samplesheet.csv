@@ -1,0 +1,2 @@
+sample,group,batch,fastq_1,fastq_2
+SampleA,Control,B1,SampleA_S1_L001_R1_001.fastq.gz,SampleA_S1_L001_R2_001.fastq.gz

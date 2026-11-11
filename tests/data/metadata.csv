@@ -1,0 +1,9 @@
+sample,group,batch
+Control_1,Control,B1
+Control_2,Control,B1
+Control_3,Control,B2
+Control_4,Control,B2
+Treated_1,Treated,B1
+Treated_2,Treated,B1
+Treated_3,Treated,B2
+Treated_4,Treated,B2

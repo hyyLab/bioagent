@@ -1,0 +1,21 @@
+[project]
+name = "bioresearch-agent"
+version = "0.1.0"
+description = "ReAct + Multi-Agent bioinformatics research workflow system"
+requires-python = ">=3.12"
+readme = "README.md"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --disable-warnings"
+markers = [
+    "network: calls a real external service (skipped unless enabled)",
+    "llm: requires a configured LLM API key",
+    "slow: long running integration test",
+]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
