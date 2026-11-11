@@ -309,8 +309,12 @@ def _route_after_qc(state: ResearchState) -> str:
 def _approval_node(state: ResearchState) -> dict[str, Any]:
     _ensure_active(state["task_id"])
     task = _get_task(state["task_id"])
-    record_event(task.id, "SupervisorAgent", "human_approval_requested",
-                 output_summary={"gate": "research_plan_and_qc", "status": "pending"})
+    # LangGraph re-executes the node from its beginning when resuming an interrupt.
+    # The API persists approval_response before issuing Command(resume=...), so only
+    # emit the request event on the initial pass.
+    if "approved" not in (task.approval_response or {}):
+        record_event(task.id, "SupervisorAgent", "human_approval_requested",
+                     output_summary={"gate": "research_plan_and_qc", "status": "pending"})
     decision = interrupt({
         "kind": "research_plan_approval",
         "task_id": task.id,
