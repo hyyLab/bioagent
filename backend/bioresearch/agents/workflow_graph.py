@@ -189,6 +189,7 @@ def _planner_node(state: ResearchState) -> dict[str, Any]:
         instruction="Review this structured plan for missing information or method/data-type mismatches. Do not guess missing fields.",
         context=plan,
     )
+    _ensure_active(task.id)
     _update_task(task.id, research_plan=plan,
                  current_stage="data_qc" if task.input_type == "count_matrix" else "fastq_preflight")
     record_event(task.id, "ResearchPlannerAgent", "agent_completed",
@@ -280,10 +281,14 @@ def _data_qc_node(state: ResearchState) -> dict[str, Any]:
         inspect_validated_matrix()
     report = qc_cache["report"]
     passed = bool(report.get("passed"))
+    # Keep the task in running state until LangGraph has checkpointed the
+    # approval interrupt. This prevents an early UI approval from resuming a graph
+    # that has not yet reached its interrupt node.
+    _ensure_active(task.id)
     _update_task(
         task.id,
         qc_report=report,
-        task_status="awaiting_approval" if passed else "blocked",
+        task_status="running" if passed else "blocked",
         current_stage="human_approval" if passed else "qc_blocked",
         approval_status="pending" if passed else "not_granted",
     )
@@ -366,6 +371,9 @@ def _workflow_execution_node(state: ResearchState) -> dict[str, Any]:
     def execute_differential_expression() -> str:
         # The closure is idempotent within this agent invocation. If the model repeats the
         # same tool call, the existing result is returned instead of fitting twice.
+        _ensure_active(task.id)
+        if "error" in execution_cache:
+            return json.dumps({"status": "failed", "error_type": execution_cache["error"]})
         if "summary" in execution_cache:
             return json.dumps(
                 {key: execution_cache["summary"].get(key) for key in
@@ -461,6 +469,7 @@ def _workflow_execution_node(state: ResearchState) -> dict[str, Any]:
             "PyDESeq2 ReAct tool failed; analysis was not silently retried: "
             + str(execution_cache["error"])
         )
+    _ensure_active(task.id)
     if "summary" not in execution_cache:
         # Deterministic fallback when no LLM is configured or the model declines/does not
         # invoke the domain tool. This is explicitly a workflow call, not an Agent decision.
@@ -709,6 +718,7 @@ def _biology_node(state: ResearchState) -> dict[str, Any]:
             status="fallback",
         )
 
+    _ensure_active(task.id)
     if "enrichment" not in evidence_cache:
         run_functional_enrichment()
     if "literature" not in evidence_cache:
@@ -837,6 +847,7 @@ def _review_node(state: ResearchState) -> dict[str, Any]:
         instruction="Identify interpretation risks from this deterministic audit. You cannot override failed deterministic validation.",
         context=review,
     )
+    _ensure_active(task.id)
     _update_task(task.id, review_result=review, current_stage="report_generation")
     record_event(task.id, "ScientificReviewerAgent", "agent_completed",
                  output_summary=review, status="success" if passed else "failed")
@@ -879,6 +890,7 @@ def _report_node(state: ResearchState) -> dict[str, Any]:
     finally:
         db.close()
 
+    _ensure_active(task.id)
     status = "succeeded" if (state.get("review_result") or {}).get("passed") else "completed_with_review_issues"
     _update_task(task.id, task_status=status, current_stage="completed", error_message=None)
     record_event(task.id, "SupervisorAgent", "agent_completed",
