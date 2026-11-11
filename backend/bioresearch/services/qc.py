@@ -165,6 +165,11 @@ def inspect_count_matrix(
             if batch_values.isna().any() or batch_values.astype("string").str.strip().eq("").any():
                 blockers.append("Configured batch column contains missing or empty values.")
                 rank = 0
+            elif batch_values.nunique(dropna=True) < 2:
+                blockers.append(
+                    "Configured batch column has fewer than two observed levels in the selected samples."
+                )
+                rank = 0
             else:
                 design = pd.get_dummies(
                     selected[[config.condition_column, config.batch_column]].astype("category"),
