@@ -510,30 +510,8 @@ def _biology_node(state: ResearchState) -> dict[str, Any]:
     task_dir = _task_dir(task)
     de_dir = task_dir / "differential_expression"
     enrichment_dir = task_dir / "enrichment"
+    literature_dir = task_dir / "literature"
     config = AnalysisConfig.model_validate(task.analysis_config)
-
-    try:
-        enrichment = run_enrichment_bundle(
-            de_dir / "deseq2_results.csv",
-            de_dir / "tested_genes.csv",
-            task.organism or "hsapiens",
-            enrichment_dir,
-            alpha=config.alpha,
-            min_abs_log2_fold_change=config.min_abs_log2_fold_change,
-        )
-    except Exception as exc:
-        enrichment = {
-            "errors": [{"service": "enrichment_pipeline", "error_type": type(exc).__name__}],
-            "upregulated": {"gene_count": 0, "go": [], "reactome": {}},
-            "downregulated": {"gene_count": 0, "go": [], "reactome": {}},
-        }
-        _save_json(enrichment_dir / "enrichment_summary.json", enrichment)
-    _add_result(task.id, "enrichment_summary", enrichment_dir / "enrichment_summary.json")
-    for direction in ("upregulated", "downregulated"):
-        for kind in ("go", "reactome"):
-            path = enrichment_dir / f"{kind}_{direction}.csv"
-            if path.is_file():
-                _add_result(task.id, f"{kind}_{direction}", path)
 
     result_table = pd.read_csv(de_dir / "deseq2_results.csv")
     significant = result_table[
@@ -545,32 +523,206 @@ def _biology_node(state: ResearchState) -> dict[str, Any]:
         ["padj", "abs_lfc"], ascending=[True, False]
     )
     candidate_genes = ranked["gene_id"].astype(str).head(10).tolist()
-    candidate_pathways: list[str] = []
-    for direction in ("upregulated", "downregulated"):
-        section = enrichment.get(direction, {})
-        candidate_pathways.extend(
-            item.get("term_name", "") for item in (section.get("go") or [])[:5]
-            if item.get("term_name")
-        )
-        candidate_pathways.extend(
-            item.get("pathway_name", "")
-            for item in ((section.get("reactome") or {}).get("pathways") or [])[:5]
-            if item.get("pathway_name")
+    evidence_cache: dict[str, Any] = {}
+
+    def run_functional_enrichment() -> str:
+        # Run once per task-node invocation even if the model repeats the tool call.
+        if "enrichment" not in evidence_cache:
+            started = time.perf_counter()
+            record_event(
+                task.id, "BiologyEvidenceAgent", "tool_call",
+                tool_name="run_functional_enrichment",
+                input_summary={"up_down_gene_sets": True,
+                               "candidate_gene_count": len(candidate_genes),
+                               "background": "tested genes after count filtering"},
+            )
+            try:
+                enrichment_value = run_enrichment_bundle(
+                    de_dir / "deseq2_results.csv",
+                    de_dir / "tested_genes.csv",
+                    task.organism or "hsapiens",
+                    enrichment_dir,
+                    alpha=config.alpha,
+                    min_abs_log2_fold_change=config.min_abs_log2_fold_change,
+                )
+            except Exception as exc:
+                enrichment_value = {
+                    "errors": [{"service": "enrichment_pipeline",
+                                "error_type": type(exc).__name__}],
+                    "upregulated": {"gene_count": 0, "go": [], "reactome": {}},
+                    "downregulated": {"gene_count": 0, "go": [], "reactome": {}},
+                }
+                _save_json(enrichment_dir / "enrichment_summary.json", enrichment_value)
+            evidence_cache["enrichment"] = enrichment_value
+            record_event(
+                task.id, "BiologyEvidenceAgent", "tool_result",
+                tool_name="run_functional_enrichment",
+                output_summary={
+                    "up_gene_count": (enrichment_value.get("upregulated") or {}).get("gene_count", 0),
+                    "down_gene_count": (enrichment_value.get("downregulated") or {}).get("gene_count", 0),
+                    "errors": enrichment_value.get("errors", [])[:10],
+                },
+                status="partial" if enrichment_value.get("errors") else "success",
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+            _add_result(task.id, "enrichment_summary",
+                        enrichment_dir / "enrichment_summary.json")
+            for direction in ("upregulated", "downregulated"):
+                for kind in ("go", "reactome"):
+                    path = enrichment_dir / f"{kind}_{direction}.csv"
+                    if path.is_file():
+                        _add_result(task.id, f"{kind}_{direction}", path)
+
+        value = evidence_cache["enrichment"]
+        compact = {
+            "organism": value.get("organism"),
+            "background_size": value.get("background_size"),
+            "errors": value.get("errors", []),
+            "directions": {},
+        }
+        for direction in ("upregulated", "downregulated"):
+            part = value.get(direction) or {}
+            compact["directions"][direction] = {
+                "gene_count": part.get("gene_count", 0),
+                "go_terms": (part.get("go") or [])[:8],
+                "reactome_pathways": ((part.get("reactome") or {}).get("pathways") or [])[:8],
+            }
+        return json.dumps(compact, ensure_ascii=False, default=str)
+
+    def search_pubmed_evidence() -> str:
+        # Always use the enrichment observation first, so literature queries can include
+        # the actual pathways returned by the external analysis service.
+        if "enrichment" not in evidence_cache:
+            run_functional_enrichment()
+        if "literature" not in evidence_cache:
+            enrichment_value = evidence_cache["enrichment"]
+            pathways: list[str] = []
+            for direction in ("upregulated", "downregulated"):
+                part = enrichment_value.get(direction) or {}
+                pathways.extend(
+                    item.get("term_name", "")
+                    for item in (part.get("go") or [])[:5]
+                    if item.get("term_name")
+                )
+                pathways.extend(
+                    item.get("pathway_name", "")
+                    for item in ((part.get("reactome") or {}).get("pathways") or [])[:5]
+                    if item.get("pathway_name")
+                )
+            candidate_pathways = list(dict.fromkeys(pathways))[:10]
+            started = time.perf_counter()
+            record_event(
+                task.id, "BiologyEvidenceAgent", "tool_call",
+                tool_name="search_pubmed",
+                input_summary={"candidate_gene_count": len(candidate_genes),
+                               "candidate_pathway_count": len(candidate_pathways),
+                               "max_results": 20},
+            )
+            literature_value: list[dict[str, Any]] = []
+            error_type = None
+            try:
+                literature_value = retrieve_relevant_abstracts(
+                    candidate_genes, candidate_pathways, task.research_question,
+                    max_results=20,
+                )
+            except Exception as exc:
+                error_type = type(exc).__name__
+            evidence_cache["literature"] = {
+                "records": literature_value,
+                "error_type": error_type,
+                "candidate_pathways": candidate_pathways,
+            }
+            record_event(
+                task.id, "BiologyEvidenceAgent", "tool_result",
+                tool_name="search_pubmed",
+                output_summary={"records_returned": len(literature_value),
+                                "error_type": error_type,
+                                "candidate_pathways": candidate_pathways},
+                status="success" if error_type is None else "failed",
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+        value = evidence_cache["literature"]
+        return json.dumps(
+            {
+                "records_returned": len(value["records"]),
+                "error_type": value["error_type"],
+                "candidate_pathways": value["candidate_pathways"],
+                "records": [
+                    {
+                        "pmid": item.get("pmid"),
+                        "doi": item.get("doi"),
+                        "title": item.get("title"),
+                        "publication_year": item.get("publication_year"),
+                        "abstract_excerpt": (item.get("abstract") or "")[:1200],
+                        "pubmed_url": item.get("pubmed_url"),
+                    }
+                    for item in value["records"][:10]
+                ],
+            },
+            ensure_ascii=False,
         )
 
-    literature: list[dict[str, Any]] = []
-    literature_error = None
     try:
-        literature = retrieve_relevant_abstracts(
-            candidate_genes, candidate_pathways, task.research_question, max_results=20
+        from langchain_core.tools import StructuredTool
+
+        enrichment_tool = StructuredTool.from_function(
+            func=run_functional_enrichment,
+            name="run_functional_enrichment",
+            description=(
+                "Run real g:Profiler GO enrichment and Reactome analysis separately for "
+                "upregulated and downregulated genes, using tested genes as the g:Profiler "
+                "background. Returns actual external API observations and service errors."
+            ),
+        )
+        pubmed_tool = StructuredTool.from_function(
+            func=search_pubmed_evidence,
+            name="search_pubmed",
+            description=(
+                "Search NCBI PubMed and retrieve real paper metadata and abstracts using "
+                "candidate genes, returned pathway names, and the user's research question. "
+                "Returned abstracts are not full-text articles and are not proof of causality."
+            ),
+        )
+        run_optional_react_agent(
+            task_id=task.id,
+            agent_name="BiologyEvidenceAgent",
+            tool_name="inspect_evidence_context",
+            instruction=(
+                "Perform the evidence stage using the available tools. First run "
+                "run_functional_enrichment, inspect the observed GO/Reactome results and "
+                "service errors, then call search_pubmed. After observing the actual PubMed "
+                "records, summarize what is and is not supported. Do not claim full-text review, "
+                "experimental validation, or causality from an abstract mention."
+            ),
+            context={
+                "research_question": task.research_question,
+                "organism": task.organism,
+                "candidate_genes": candidate_genes,
+                "contrast": f"{config.treatment_group} vs {config.control_group}",
+            },
+            additional_tools=[enrichment_tool, pubmed_tool],
         )
     except Exception as exc:
-        literature_error = type(exc).__name__
+        record_event(
+            task.id, "BiologyEvidenceAgent", "agent_failed",
+            output_summary={"optional_react_tool_error": type(exc).__name__},
+            status="fallback",
+        )
 
-    literature_dir = task_dir / "literature"
+    if "enrichment" not in evidence_cache:
+        run_functional_enrichment()
+    if "literature" not in evidence_cache:
+        search_pubmed_evidence()
+
+    enrichment = evidence_cache["enrichment"]
+    literature_data = evidence_cache["literature"]
+    literature = literature_data["records"]
+    literature_error = literature_data["error_type"]
     literature_dir.mkdir(parents=True, exist_ok=True)
-    literature_data = {"records": literature, "error_type": literature_error}
-    _save_json(literature_dir / "literature_records.json", literature_data)
+    _save_json(
+        literature_dir / "literature_records.json",
+        {"records": literature, "error_type": literature_error},
+    )
     _add_result(task.id, "literature_records", literature_dir / "literature_records.json")
 
     db = SessionLocal()
@@ -597,35 +749,35 @@ def _biology_node(state: ResearchState) -> dict[str, Any]:
                         "classification": "unassessed",
                     },
                 ))
+                existing.add(pmid)
         db.commit()
     finally:
         db.close()
 
+    candidate_pathways = literature_data["candidate_pathways"]
     summary = {
         "literature_records": len(literature),
         "literature_error_type": literature_error,
         "candidate_genes": candidate_genes,
-        "candidate_pathways": candidate_pathways[:10],
+        "candidate_pathways": candidate_pathways,
         "enrichment_error_count": len(enrichment.get("errors") or []),
         "supporting_evidence": [],
         "contradictory_evidence": [],
         "unassessed_evidence": [paper.get("pmid") for paper in literature if paper.get("pmid")],
     }
-    run_optional_react_agent(
-        task_id=task.id,
-        agent_name="BiologyEvidenceAgent",
-        tool_name="inspect_enrichment_and_literature",
-        instruction="Separate statistical enrichment from PubMed co-mention. Do not claim causality or validation without source evidence.",
-        context=summary,
+    record_event(
+        task.id, "BiologyEvidenceAgent", "agent_completed",
+        output_summary=summary,
+        status="success" if literature_error is None else "partial",
     )
-    record_event(task.id, "BiologyEvidenceAgent", "agent_completed",
-                 output_summary=summary,
-                 status="success" if literature_error is None else "partial")
     record_event(task.id, "BiologyEvidenceAgent", "agent_handoff",
                  output_summary={"next_agent": "ScientificReviewerAgent"})
-    return {"enrichment_summary": enrichment, "literature_summary": summary,
-            "current_agent": "BiologyEvidenceAgent", "current_stage": "scientific_review"}
-
+    return {
+        "enrichment_summary": enrichment,
+        "literature_summary": summary,
+        "current_agent": "BiologyEvidenceAgent",
+        "current_stage": "scientific_review",
+    }
 
 def _review_node(state: ResearchState) -> dict[str, Any]:
     _ensure_active(state["task_id"])
