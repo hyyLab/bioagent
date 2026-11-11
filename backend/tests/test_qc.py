@@ -277,3 +277,37 @@ def test_duplicate_metadata_headers_after_trimming_are_rejected(tmp_path):
 
     with pytest.raises(MatrixValidationError, match="duplicate column names"):
         inspect_count_matrix(count_path, metadata_path, _config())
+
+
+
+def test_unselected_group_samples_do_not_block_selected_contrast_qc(tmp_path):
+    counts = pd.DataFrame(
+        {
+            "gene_id": ["GENE_A", "GENE_B", "GENE_C"],
+            "C1": [100, 20, 50],
+            "C2": [110, 22, 55],
+            "T1": [250, 80, 70],
+            "T2": [270, 90, 75],
+            "Other_1": [0, 0, 0],
+        }
+    )
+    metadata = pd.DataFrame(
+        {
+            "sample_id": ["C1", "C2", "T1", "T2", "Other_1"],
+            "condition": ["Control", "Control", "Treated", "Treated", "Other"],
+        }
+    )
+    count_path = tmp_path / "counts_with_extra_group.csv"
+    metadata_path = tmp_path / "metadata_with_extra_group.csv"
+    counts.to_csv(count_path, index=False)
+    metadata.to_csv(metadata_path, index=False)
+
+    report, _, _ = inspect_count_matrix(count_path, metadata_path, _config())
+
+    assert report["passed"] is True
+    assert report["n_samples"] == 5
+    assert report["n_samples_selected"] == 4
+    assert report["library_sizes"] == {
+        "C1": 170, "C2": 187, "T1": 400, "T2": 435
+    }
+    assert any("beyond the configured" in warning for warning in report["warnings"])
