@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -314,7 +315,7 @@ def _workflow_execution_node(state: ResearchState) -> dict[str, Any]:
                   "n_upregulated", "n_downregulated")},
                 ensure_ascii=False,
             )
-        started = __import__("time").perf_counter()
+        started = time.perf_counter()
         record_event(
             task.id, "WorkflowExecutionAgent", "tool_call",
             tool_name="run_pydeseq2",
@@ -325,9 +326,20 @@ def _workflow_execution_node(state: ResearchState) -> dict[str, Any]:
                 "design": "~batch + condition" if config.batch_column else "~condition",
             },
         )
-        summary_value = run_pydeseq2(
-            counts, metadata, config, output_dir, task.organism or "hsapiens"
-        )
+        try:
+            summary_value = run_pydeseq2(
+                counts, metadata, config, output_dir, task.organism or "hsapiens"
+            )
+        except Exception as exc:
+            execution_cache["error"] = type(exc).__name__
+            record_event(
+                task.id, "WorkflowExecutionAgent", "tool_result",
+                tool_name="run_pydeseq2",
+                output_summary={"error_type": type(exc).__name__},
+                status="failed",
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+            raise
         execution_cache["summary"] = summary_value
         record_event(
             task.id, "WorkflowExecutionAgent", "tool_result",
@@ -335,7 +347,7 @@ def _workflow_execution_node(state: ResearchState) -> dict[str, Any]:
             output_summary={key: summary_value.get(key) for key in
                             ("method", "n_samples", "n_genes_tested", "n_significant",
                              "n_upregulated", "n_downregulated")},
-            duration_ms=int((__import__("time").perf_counter() - started) * 1000),
+            duration_ms=int((time.perf_counter() - started) * 1000),
         )
         return json.dumps(
             {key: summary_value.get(key) for key in
@@ -386,6 +398,11 @@ def _workflow_execution_node(state: ResearchState) -> dict[str, Any]:
             status="fallback",
         )
 
+    if "error" in execution_cache:
+        raise RuntimeError(
+            "PyDESeq2 ReAct tool failed; analysis was not silently retried: "
+            + str(execution_cache["error"])
+        )
     if "summary" not in execution_cache:
         # Deterministic fallback when no LLM is configured or the model declines/does not
         # invoke the domain tool. This is explicitly a workflow call, not an Agent decision.
