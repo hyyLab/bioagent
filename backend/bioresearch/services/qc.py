@@ -17,7 +17,7 @@ def _read_table(path: Path) -> pd.DataFrame:
     if not path.is_file():
         raise MatrixValidationError(f"Dataset file does not exist: {path.name}")
     try:
-        frame = pd.read_csv(path, sep=None, engine="python")
+        frame = pd.read_csv(path, sep=None, engine="python", dtype=str, keep_default_na=False)
     except Exception as exc:
         raise MatrixValidationError(f"Unable to parse tabular file {path.name}: {exc}") from exc
     if frame.empty or frame.shape[1] < 2:
@@ -48,16 +48,19 @@ def load_counts_and_metadata(
     if numeric.isna().to_numpy().any():
         bad = int(numeric.isna().sum().sum())
         raise MatrixValidationError(f"Matrix contains {bad} missing or non-numeric value(s).")
-    matrix = numeric.to_numpy(dtype=float)
-    if not np.isfinite(matrix).all():
+    matrix_for_validation = numeric.to_numpy(dtype=float)
+    if not np.isfinite(matrix_for_validation).all():
         raise MatrixValidationError("Matrix contains NaN or infinite values.")
-    if (matrix < 0).any():
+    if (matrix_for_validation < 0).any():
         raise MatrixValidationError("Negative expression values are not valid raw counts.")
 
+    # Preserve the per-column numeric dtype instead of converting the complete
+    # matrix to float64. That avoids needlessly losing integer precision in raw counts.
+    numeric.index = identifiers.astype(str)
     if config.matrix_orientation == "genes_by_samples":
-        counts = pd.DataFrame(matrix, index=identifiers.astype(str), columns=values.columns).T
+        counts = numeric.T
     else:
-        counts = pd.DataFrame(matrix, index=identifiers.astype(str), columns=values.columns)
+        counts = numeric
 
     sample_col = config.sample_id_column
     if sample_col not in metadata.columns:
