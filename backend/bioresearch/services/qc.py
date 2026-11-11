@@ -171,6 +171,7 @@ def inspect_count_matrix(
     selected = metadata[
         metadata[config.condition_column].isin([config.control_group, config.treatment_group])
     ].copy()
+    selected_counts = counts.loc[selected.index]
     rank = 0
     if config.batch_column:
         if config.batch_column not in metadata.columns:
@@ -210,14 +211,18 @@ def inspect_count_matrix(
 
     if counts.shape[1] == 0:
         blockers.append("No genes were found in the expression matrix.")
-    library_sizes = counts.sum(axis=1)
+    # The downstream differential-expression fit uses only the requested
+    # control/treatment contrast, so library-size and low-count QC must use
+    # exactly those same samples. Extra metadata groups are not silently included.
+    library_sizes = selected_counts.sum(axis=1)
     if (library_sizes <= 0).any():
         blockers.append(
-            f"{int((library_sizes <= 0).sum())} sample(s) have zero total counts; "
+            f"{int((library_sizes <= 0).sum())} selected sample(s) have zero total counts; "
             "these libraries cannot be used for the current differential-expression model."
         )
 
-    low_count_genes = int((counts.sum(axis=0) < config.min_count).sum())
+    selected_gene_totals = selected_counts.sum(axis=0)
+    low_count_genes = int((selected_gene_totals < config.min_count).sum())
     if low_count_genes == counts.shape[1]:
         blockers.append("All genes are below the configured minimum total-count threshold.")
 
@@ -230,9 +235,10 @@ def inspect_count_matrix(
         "raw_count_provenance_confirmed": config.raw_counts_provenance_confirmed,
         "matrix_orientation": config.matrix_orientation,
         "n_samples": int(counts.shape[0]),
+        "n_samples_selected": int(selected_counts.shape[0]),
         "n_genes": int(counts.shape[1]),
         "n_genes_below_min_count": low_count_genes,
-        "n_genes_after_prefilter": int((counts.sum(axis=0) >= config.min_count).sum()),
+        "n_genes_after_prefilter": int((selected_gene_totals >= config.min_count).sum()),
         "group_counts": {str(k): int(v) for k, v in groups.items()},
         "control_group": config.control_group,
         "treatment_group": config.treatment_group,
