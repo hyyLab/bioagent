@@ -891,6 +891,7 @@ def _report_node(state: ResearchState) -> dict[str, Any]:
         enrichment=state.get("enrichment_summary", {}),
         literature=literature_data.get("records", []),
         review=state.get("review_result", {}),
+        literature_summary=state.get("literature_summary", {}),
     )
     report_path = report_dir / "research_report.md"
     report_path.write_text(report_text, encoding="utf-8")
