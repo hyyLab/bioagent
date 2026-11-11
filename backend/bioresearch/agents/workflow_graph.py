@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -293,6 +294,11 @@ def _data_qc_node(state: ResearchState) -> dict[str, Any]:
             key: value for key, value in report.items()
             if key not in {"sample_ids", "library_sizes"}
         }
+        if llm_observation.get("blockers"):
+            llm_observation["blockers"] = [
+                re.sub(r"\[[^\]]*\]", "[redacted identifiers]", str(message))
+                for message in llm_observation["blockers"]
+            ]
         return json.dumps(llm_observation, ensure_ascii=False, default=str)
 
     try:
@@ -1035,15 +1041,37 @@ def _fastq_qc_node(state: ResearchState) -> dict[str, Any]:
             _add_result(task.id, "fastq_samplesheet", output_dir / "fastq_samplesheet.csv")
         report = qc_cache["report"]
         # Keep exact sample names, FASTQ filenames, and per-file records local.
+        safe_blockers: list[str] = []
+        for message in report.get("blockers", []):
+            safe_message = str(message)
+            for dataset in fastq_datasets:
+                safe_message = safe_message.replace(dataset.file_name, "FASTQ file")
+            for sample in report.get("samples", []):
+                sample_id = str(sample.get("sample_id", ""))
+                if sample_id:
+                    safe_message = safe_message.replace(sample_id, "[sample]")
+            safe_message = re.sub(
+                r"(?i)sample\s+['\"][^'\"]+['\"]",
+                "sample '[redacted]'",
+                safe_message,
+            )
+            safe_message = re.sub(
+                r"\[[^\]]*\]",
+                "[redacted identifiers]",
+                safe_message,
+            )
+            safe_blockers.append(safe_message)
+
         llm_observation = {
             key: report.get(key)
             for key in (
-                "passed", "blockers", "warnings", "input_type", "n_files",
+                "passed", "warnings", "input_type", "n_files",
                 "n_samples", "n_metadata_samples", "condition_counts", "layouts",
                 "remote_upload_performed",
             )
             if key in report
         }
+        llm_observation["blockers"] = safe_blockers
         return json.dumps(llm_observation, ensure_ascii=False, default=str)
 
     try:
