@@ -45,3 +45,29 @@ def test_research_question_cannot_be_whitespace():
                 treatment_group="Treated",
             ),
         )
+
+
+
+def test_fastq_task_requires_sample_metadata():
+    with pytest.raises(ValidationError, match="sample metadata"):
+        TaskCreate(
+            project_id="project-id",
+            task_name="FASTQ preflight",
+            research_question="Validate these sequencing files.",
+            input_type="fastq",
+            fastq_dataset_ids=["fastq-id"],
+        )
+
+
+def test_fastq_task_accepts_fastq_files_with_sample_metadata():
+    task = TaskCreate(
+        project_id="project-id",
+        task_name="FASTQ preflight",
+        research_question="Validate these sequencing files.",
+        input_type="fastq",
+        fastq_dataset_ids=["fastq-id"],
+        metadata_dataset_id="metadata-id",
+    )
+
+    assert task.fastq_dataset_ids == ["fastq-id"]
+    assert task.metadata_dataset_id == "metadata-id"
