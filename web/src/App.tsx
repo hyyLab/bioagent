@@ -311,6 +311,25 @@ function App() {
     }
   }
 
+  async function handleRetry() {
+    if (!selectedTask) return;
+    setBusy(true);
+    try {
+      const task = await api.retry(selectedTask.id);
+      setSelectedTask(task);
+      setTab("overview");
+      await refreshBase();
+      setNotice({
+        kind: "success",
+        text: "A new task was created from the original Count Matrix inputs. The original task and its event history were preserved."
+      });
+    } catch (error) {
+      setNotice({ kind: "error", text: (error as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function openProject(project: Project) {
     setSelectedProject(project);
     setProjectOrganism(project.organism ?? "hsapiens");
@@ -562,7 +581,7 @@ function App() {
                     </div>
                   </div>
                 ) : tab === "overview" ? (
-                  <TaskOverview task={selectedTask} events={events} results={results} onApprove={handleApproval} onCancel={handleCancel} busy={busy} />
+                  <TaskOverview task={selectedTask} events={events} results={results} onApprove={handleApproval} onCancel={handleCancel} onRetry={handleRetry} busy={busy} />
                 ) : tab === "trace" ? (
                   <TraceView events={events} />
                 ) : tab === "results" ? (
@@ -602,9 +621,9 @@ function UploadCard({ title, description, role, multiple, onUpload }: {
   );
 }
 
-function TaskOverview({ task, events, results, onApprove, onCancel, busy }: {
+function TaskOverview({ task, events, results, onApprove, onCancel, onRetry, busy }: {
   task: ResearchTask; events: AgentEvent[]; results: ResultRecord[];
-  onApprove: (approved: boolean) => void; onCancel: () => void; busy: boolean;
+  onApprove: (approved: boolean) => void; onCancel: () => void; onRetry: () => void; busy: boolean;
 }) {
   const qc = task.qc_report ?? {};
   const plan = task.research_plan ?? {};
@@ -617,6 +636,14 @@ function TaskOverview({ task, events, results, onApprove, onCancel, busy }: {
         <StatusPill status={task.task_status} />
       </div>
       {task.error_message && <div className="inline-warning">{task.error_message}</div>}
+      {["failed", "interrupted"].includes(task.task_status) && task.input_type === "count_matrix" && (
+        <div className="task-actions">
+          <span className="muted">The original task is preserved. A retry creates a separate task and checkpoint.</span>
+          <button className="primary-button" disabled={busy} onClick={onRetry}>
+            <Icon name="play" /> Retry as new task
+          </button>
+        </div>
+      )}
       <div className="stage-strip">
         {["planning", "data_qc", "human_approval", "differential_expression", "biology_and_evidence", "scientific_review", "completed"].map((stage, index) => {
           const currentIndex = ["planning", "data_qc", "human_approval", "differential_expression", "biology_and_evidence", "scientific_review", "completed"].indexOf(task.current_stage);
