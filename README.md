@@ -108,14 +108,17 @@ QC checks include:
 
 Samples are never automatically removed. Two or three samples per group trigger a limited-power warning; fewer than the configured minimum blocks the current workflow. A rank-deficient batch/condition design is blocked.
 
-### FASTQ path — current limitation
+### FASTQ path — local preflight implemented; remote execution remains incomplete
 
-FASTQ datasets can be uploaded and a FASTQ task can be created. The branch includes a BioBlend/Galaxy adapter for connection checks, workflow listing/inspection, history creation, upload, invocation, status, cancellation, and history cleanup. The adapter's upload function requires an explicit user_authorized=True argument.
+FASTQ tasks require both one or more FASTQ/FASTQ.GZ datasets and a sample metadata CSV/TSV containing `sample_id` and `condition`. The local preflight streams each file and checks FASTQ record structure, sequence/quality length consistency, valid sequence and quality characters, non-empty files, common R1/R2 filename patterns, lane pairing, R1/R2 read counts, and the first paired read identifier. It checks that filename-derived sample IDs match the metadata exactly and that each condition has at least two samples.
 
-However, the current task graph does **not yet connect FASTQ preflight, sample-sheet/pair validation, separate transfer authorization, user-selected input mapping, Galaxy invocation, or downstream result import into a working end-to-end path**. A FASTQ task ends with config_required or workflow_mapping_required, and records that no remote upload was performed. Do not treat this as a completed Galaxy pipeline.
+Common paired-end naming patterns include `SampleA_R1_001.fastq.gz` / `SampleA_R2_001.fastq.gz`, `SampleA_1.fastq` / `SampleA_2.fastq`, and Illumina lane names such as `SampleA_S1_L001_R1_001.fastq.gz`. Multiple lanes for the same sample are aggregated into the local sample manifest. An unmarked FASTQ filename is treated as a single-end sample whose sample ID is the filename stem. The derived sample ID must exactly match the metadata `sample_id`.
 
-No public Galaxy instance is assumed to contain a specific RNA-seq workflow. The user must configure their own Galaxy URL/API key and validate a workflow and its input/output definitions. A real invocation must not be made until the missing explicit-consent and mapping workflow is implemented.
+A successful local preflight writes `fastq_qc_report.json` and `fastq_samplesheet.csv`, then pauses for human approval. After approval, the task ends with `config_required` or `workflow_mapping_required`, depending on Galaxy configuration. This is deliberate: **no raw FASTQ file is uploaded and no remote job is invoked by the current task graph**.
 
+The branch includes a BioBlend/Galaxy adapter for connection checks, workflow listing/inspection, history creation, upload, invocation, status, cancellation, and history cleanup. The adapter's upload function requires an explicit `user_authorized=True` argument, but the dedicated consent UI/API and the input/output mapping from an inspected Galaxy workflow into an actual invocation are not yet connected to the task graph. Therefore this is not yet an end-to-end Galaxy RNA-seq run.
+
+No public Galaxy instance is assumed to contain a specific RNA-seq workflow. The user must configure their own Galaxy URL/API key, select a workflow, and provide a verified mapping for its input and output steps before remote execution can be safely enabled.
 ## 4. Differential expression
 
 The local analysis uses PyDESeq2, not the R/Bioconductor DESeq2 executable.
