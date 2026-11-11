@@ -81,6 +81,10 @@ def _iter_fastq_records(handle: TextIO, file_name: str):
                     f"{file_name}: record {record_index} has truncated quality data."
                 )
             quality = _strip_line_ending(line)
+            if not quality:
+                raise FastqValidationError(
+                    f"{file_name}: record {record_index} contains an empty quality line."
+                )
             if any(ord(character) < 33 or ord(character) > 126 for character in quality):
                 raise FastqValidationError(
                     f"{file_name}: record {record_index} contains invalid quality characters."
@@ -128,7 +132,6 @@ def _scan_fastq(path: Path) -> dict[str, Any]:
 
 
 def _filename_identity(file_name: str) -> tuple[str, str | None, str | None]:
-    lower_name = file_name.lower()
     stem = re.sub(r"\.(?:fastq|fq)(?:\.gz)?$", "", file_name, flags=re.IGNORECASE)
     match = _PAIR_NAME_RE.fullmatch(stem)
     if not match:
