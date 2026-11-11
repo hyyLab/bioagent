@@ -1086,8 +1086,9 @@ def _fastq_not_ready_node(state: ResearchState) -> dict[str, Any]:
         task_status=status,
         current_stage="fastq_preflight",
         error_message=(
-            "No FASTQ upload or remote job was started. Configure Galaxy and validate a "
-            "Bulk RNA-seq workflow, then complete the explicit remote data authorization step."
+            "Local FASTQ QC and human review completed, but end-to-end Galaxy execution is not "
+            "wired yet. No FASTQ data was uploaded. A user-selected workflow input mapping and "
+            "a dedicated remote data authorization endpoint are still required before invocation."
         ),
     )
     record_event(task.id, "WorkflowExecutionAgent", "agent_completed",
