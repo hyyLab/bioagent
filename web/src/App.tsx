@@ -245,6 +245,10 @@ function App() {
       setNotice({ kind: "error", text: "Upload at least one FASTQ file." });
       return;
     }
+    if (inputType === "fastq" && !metadataDatasetId) {
+      setNotice({ kind: "error", text: "Upload and select a sample metadata file with sample_id and condition columns." });
+      return;
+    }
     setBusy(true);
     try {
       const body: Record<string, unknown> = {
@@ -273,6 +277,7 @@ function App() {
         };
       } else {
         body.fastq_dataset_ids = fastqDatasetIds;
+        body.metadata_dataset_id = metadataDatasetId;
       }
       const task = await api.createTask(body);
       setSelectedTask(task);
@@ -555,12 +560,14 @@ function App() {
                         ) : (
                           <>
                             <div className="section-divider"><span>FASTQ INPUT</span></div>
-                            <UploadCard title="Upload FASTQ / FASTQ.GZ files" description="One or multiple single-end or paired-end files" role="fastq" multiple onUpload={(files) => handleUpload("fastq", files)} />
+                            <UploadCard title="Upload FASTQ / FASTQ.GZ files" description="Single-end, paired-end, and common Illumina lane naming" role="fastq" multiple onUpload={(files) => handleUpload("fastq", files)} />
                             <div className="selected-files">
                               <strong>{fastqDatasetIds.length} FASTQ file(s) selected</strong>
                               {datasets.filter((d) => fastqDatasetIds.includes(d.id)).map((d) => <span key={d.id}>{d.file_name} · {formatBytes(d.file_size)}</span>)}
                             </div>
-                            <div className="inline-warning">FASTQ upload will not start a remote transfer. The current branch exposes Galaxy connection/workflow inspection, but remote execution and the separate authorization flow are not yet wired into this task runner.</div>
+                            <UploadCard title="Upload FASTQ sample metadata" description="CSV/TSV with sample_id and condition columns" role="sample_metadata" onUpload={(files) => handleUpload("sample_metadata", files)} />
+                            <label>Sample metadata<select value={metadataDatasetId} onChange={(event) => setMetadataDatasetId(event.target.value)}><option value="">Select sample metadata</option>{datasets.filter((d) => d.role === "sample_metadata").map((d) => <option key={d.id} value={d.id}>{d.file_name}</option>)}</select></label>
+                            <div className="inline-warning">The task performs local FASTQ structure, R1/R2 pairing, lane, and sample metadata checks first. Passing local QC does not upload raw reads. Galaxy execution still requires a configured workflow mapping and a separate explicit remote authorization step.</div>
                           </>
                         )}
                         <button type="submit" className="primary-button full-width" disabled={busy}>{busy ? "Submitting…" : "Create research task"} <Icon name="arrow" /></button>
