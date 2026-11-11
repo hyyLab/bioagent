@@ -134,7 +134,9 @@ class TaskWorker:
             else:
                 task.task_status = "failed"
                 task.current_stage = "failed"
-                task.error_message = f"{type(exc).__name__}: {str(exc)[:1500]}"
+                task.error_message = (
+                    f"{type(exc).__name__}. Inspect the local backend log for details."
+                )
             db.commit()
         finally:
             db.close()
@@ -194,7 +196,7 @@ class TaskWorker:
                 self._execute(task_id, resume)
             except Exception as exc:
                 self._mark_failure(task_id, exc)
-                logger.exception("Research task %s failed", task_id)
+                logger.error("Research task %s failed (%s).", task_id, type(exc).__name__)
             finally:
                 self._finalize_cancel(task_id)
                 with self._active_lock:
