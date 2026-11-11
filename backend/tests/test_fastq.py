@@ -127,7 +127,7 @@ def test_mismatched_r1_r2_read_counts_block_fastq_preflight(tmp_path):
     assert any("unequal R1/R2 read counts" in item for item in report["blockers"])
 
 
-def test_mismatched_first_r1_r2_header_blocks_fastq_preflight(tmp_path):
+def test_mismatched_r1_r2_primary_identifier_blocks_fastq_preflight(tmp_path):
     files = []
     for sample in ["SampleA", "SampleB", "SampleC", "SampleD"]:
         for mate in (1, 2):
@@ -144,7 +144,7 @@ def test_mismatched_first_r1_r2_header_blocks_fastq_preflight(tmp_path):
         tmp_path / "out",
     )
     assert report["passed"] is False
-    assert any("first R1/R2 read identifiers" in item for item in report["blockers"])
+    assert any("R1/R2 primary read identifiers or ordering" in item for item in report["blockers"])
 
 
 def test_truncated_fastq_record_is_rejected(tmp_path):
@@ -179,3 +179,28 @@ def test_fastq_sample_ids_must_match_metadata_exactly(tmp_path):
     assert report["passed"] is False
     assert any("missing from metadata" in item for item in report["blockers"])
     assert any("without FASTQ files" in item for item in report["blockers"])
+
+
+def test_mismatch_after_first_r1_r2_read_is_detected(tmp_path):
+    files = []
+    for sample in ["SampleA", "SampleB", "SampleC", "SampleD"]:
+        for mate in (1, 2):
+            second_id = "read999" if sample == "SampleA" and mate == 2 else "read002"
+            content = _record("read001", mate) + _record(second_id, mate)
+            path = _write_fastq(
+                tmp_path / f"{sample}_R{mate}.fastq",
+                content,
+            )
+            files.append({"id": path.name, "path": str(path)})
+
+    report = inspect_fastq_dataset(
+        files,
+        _metadata(tmp_path / "metadata.csv"),
+        tmp_path / "out",
+    )
+
+    assert report["passed"] is False
+    assert any(
+        "R1/R2 primary read identifiers or ordering do not match" in item
+        for item in report["blockers"]
+    )

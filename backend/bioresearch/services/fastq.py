@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -107,12 +108,18 @@ def _scan_fastq(path: Path) -> dict[str, Any]:
     record_count = 0
     min_length: int | None = None
     max_length = 0
-    first_header: str | None = None
+    read_id_digest = hashlib.sha256()
     try:
         with _open_fastq(path) as handle:
             for header, sequence_length in _iter_fastq_records(handle, path.name):
                 record_count += 1
-                first_header = first_header or header
+                primary_id = _normalize_read_header(header)
+                if primary_id is None:
+                    raise FastqValidationError(
+                        f"{path.name}: record {record_count} has an empty primary read identifier."
+                    )
+                read_id_digest.update(primary_id.encode("utf-8"))
+                read_id_digest.update(b"\0")
                 min_length = sequence_length if min_length is None else min(min_length, sequence_length)
                 max_length = max(max_length, sequence_length)
     except (OSError, UnicodeError, EOFError) as exc:
@@ -127,7 +134,9 @@ def _scan_fastq(path: Path) -> dict[str, Any]:
         "record_count": record_count,
         "min_read_length": min_length,
         "max_read_length": max_length,
-        "first_header": first_header,
+        # Digest covers every normalized primary read ID in file order. Raw IDs are
+        # never retained in the manifest or report.
+        "read_id_digest": read_id_digest.hexdigest(),
     }
 
 
@@ -292,11 +301,9 @@ def inspect_fastq_dataset(
                     f"Sample '{sample_id}' lane '{lane}' has unequal R1/R2 read counts."
                 )
                 continue
-            if _normalize_read_header(r1.get("first_header")) != _normalize_read_header(
-                r2.get("first_header")
-            ):
+            if r1.get("read_id_digest") != r2.get("read_id_digest"):
                 blockers.append(
-                    f"Sample '{sample_id}' lane '{lane}' first R1/R2 read identifiers do not match."
+                    f"Sample '{sample_id}' lane '{lane}' R1/R2 primary read identifiers or ordering do not match."
                 )
                 continue
             r1_files.append(r1["file_name"])

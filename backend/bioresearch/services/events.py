@@ -8,7 +8,27 @@ from bioresearch.db import SessionLocal
 from bioresearch.models import AgentEvent
 
 
-_SENSITIVE_KEYS = {"api_key", "authorization", "password", "secret", "token", "raw_data"}
+_SENSITIVE_KEYS = {
+    "api_key",
+    "authorization",
+    "password",
+    "secret",
+    "token",
+    "raw_data",
+}
+
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|secret)\b"
+    r"\s*[:=]\s*(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&]+)"
+)
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+
+
+def sanitize_log_text(value: str, *, max_length: int = 12000) -> str:
+    """Redact common credential forms before text reaches disk or an event record."""
+    sanitized = _SECRET_ASSIGNMENT_RE.sub(r"\1=[REDACTED]", value)
+    sanitized = _BEARER_RE.sub("Bearer [REDACTED]", sanitized)
+    return sanitized[:max_length]
 
 
 def _sanitize(value: Any, key: str = "") -> Any:
@@ -20,8 +40,7 @@ def _sanitize(value: Any, key: str = "") -> Any:
     if isinstance(value, (list, tuple)):
         return [_sanitize(item) for item in value[:100]]
     if isinstance(value, str):
-        text = re.sub(r"(?i)(api[_-]?key|authorization|password|secret)\s*[:=]\s*\S+", r"\1=[REDACTED]", value)
-        return text[:2000]
+        return sanitize_log_text(value, max_length=2000)
     if value is None or isinstance(value, (int, float, bool)):
         return value
     try:
@@ -29,7 +48,6 @@ def _sanitize(value: Any, key: str = "") -> Any:
         return value
     except TypeError:
         return str(value)[:500]
-
 
 def record_event(
     task_id: str,

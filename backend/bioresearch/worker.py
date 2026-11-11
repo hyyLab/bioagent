@@ -1,16 +1,54 @@
 from __future__ import annotations
 
 import logging
+from logging.handlers import RotatingFileHandler
 import threading
+import traceback
 import time
 from typing import Any
 
 from sqlalchemy import select, update
 
+from bioresearch.config import get_settings
 from bioresearch.db import SessionLocal
 from bioresearch.models import AgentEvent, ResearchTask
 
 logger = logging.getLogger(__name__)
+_LOG_HANDLER: RotatingFileHandler | None = None
+
+
+def configure_local_file_logging() -> None:
+    """Write application diagnostics to a rotating local file, never raw credentials."""
+    global _LOG_HANDLER
+    if _LOG_HANDLER is not None:
+        return
+    log_dir = get_settings().storage_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(
+        log_dir / "bioresearch.log",
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    handler.setLevel(logging.INFO)
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    )
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    _LOG_HANDLER = handler
+
+
+def _log_task_exception(task_id: str, exc: Exception) -> None:
+    from bioresearch.services.events import sanitize_log_text
+
+    safe_traceback = sanitize_log_text(traceback.format_exc())
+    logger.error(
+        "Research task %s failed (%s).\n%s",
+        task_id,
+        type(exc).__name__,
+        safe_traceback,
+    )
 
 
 class TaskWorker:
@@ -29,6 +67,7 @@ class TaskWorker:
         self._active_task_id: str | None = None
 
     def start(self) -> None:
+        configure_local_file_logging()
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
@@ -156,8 +195,8 @@ class TaskWorker:
                 },
                 status="cancelled" if was_cancelled else "failed",
             )
-        except Exception:
-            logger.exception("Failed to persist task failure event for %s", task_id)
+        except Exception as logging_error:
+            _log_task_exception(task_id, logging_error)
 
     def _finalize_cancel(self, task_id: str) -> None:
         db = SessionLocal()
@@ -233,7 +272,7 @@ class TaskWorker:
                 self._execute(task_id, resume)
             except Exception as exc:
                 self._mark_failure(task_id, exc)
-                logger.error("Research task %s failed (%s).", task_id, type(exc).__name__)
+                _log_task_exception(task_id, exc)
             finally:
                 self._finalize_cancel(task_id)
                 with self._active_lock:

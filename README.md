@@ -110,7 +110,7 @@ Samples are never automatically removed. Two or three samples per group trigger 
 
 ### FASTQ path — local preflight implemented; remote execution remains incomplete
 
-FASTQ tasks require both one or more FASTQ/FASTQ.GZ datasets and a sample metadata CSV/TSV containing `sample_id` and `condition`. The local preflight streams each file and checks FASTQ record structure, sequence/quality length consistency, valid sequence and quality characters, non-empty files, common R1/R2 filename patterns, lane pairing, R1/R2 read counts, and the first paired read identifier. It checks that filename-derived sample IDs match the metadata exactly and that each condition has at least two samples.
+FASTQ tasks require both one or more FASTQ/FASTQ.GZ datasets and a sample metadata CSV/TSV containing `sample_id` and `condition`. The local preflight streams each file and checks FASTQ record structure, sequence/quality length consistency, valid sequence and quality characters, non-empty files, common R1/R2 filename patterns, lane pairing, R1/R2 read counts, and the ordered primary read-ID sequence. Each file is scanned once and a SHA-256 digest of normalized primary read IDs is compared between mates; raw read IDs are not retained. It checks that filename-derived sample IDs match the metadata exactly and that each condition has at least two samples.
 
 Common paired-end naming patterns include `SampleA_R1_001.fastq.gz` / `SampleA_R2_001.fastq.gz`, `SampleA_1.fastq` / `SampleA_2.fastq`, and Illumina lane names such as `SampleA_S1_L001_R1_001.fastq.gz`. Multiple lanes for the same sample are aggregated into the local sample manifest. An unmarked FASTQ filename is treated as a single-end sample whose sample ID is the filename stem. The derived sample ID must exactly match the metadata `sample_id`.
 
@@ -325,6 +325,8 @@ Changing DATABASE_URL from SQLite to a supported SQLAlchemy database URL is poss
 
 The local API currently has no login/authentication layer and is intended for a single trusted local user.
 
+The local backend log is written to `STORAGE_ROOT/logs/bioresearch.log` and rotates at 5 MB (three backups). Tracebacks are redacted before writing; the task database and Agent events retain only the exception type and safe summary.
+
 ## 11. Task lifecycle
 
 For Count Matrix tasks:
@@ -369,7 +371,7 @@ The repository includes a synthetic PyDESeq2 integration test, API/worker/graph 
 
 ## 13. Known limitations and next engineering steps
 
-1. Extend FASTQ validation with optional reference-resource preflight, more filename conventions, and full per-record R1/R2 identifier comparison (the current implementation validates record counts and the first paired read identifier).
+1. Extend FASTQ validation with optional reference-resource preflight, more filename conventions, and additional FASTQ naming conventions and reference-resource preflight. The current implementation validates the complete ordered primary read-ID sequence using a streaming digest, without retaining raw read IDs.
 2. Implement a separate human authorization screen for FASTQ transfer, persist consent target/time, then connect BioBlend upload, user-specified workflow input mapping, invocation, job polling, cancellation, result download, and remote-history cleanup to LangGraph.
 3. Add supported workflow JSON import/version tracking and a strict input/output mapper. Do not infer workflow input IDs from step order.
 4. Build a validated Salmon quant.sf import path only after tximport-equivalent compatibility is tested; current code blocks this input.
