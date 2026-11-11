@@ -12,7 +12,8 @@ _SENSITIVE_KEYS = {"api_key", "authorization", "password", "secret", "token", "r
 
 
 def _sanitize(value: Any, key: str = "") -> Any:
-    if key.lower() in _SENSITIVE_KEYS:
+    normalized_key = key.lower().replace("-", "_")
+    if any(marker in normalized_key for marker in _SENSITIVE_KEYS):
         return "[REDACTED]"
     if isinstance(value, dict):
         return {str(k): _sanitize(v, str(k)) for k, v in list(value.items())[:80]}
