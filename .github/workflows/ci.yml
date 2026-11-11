@@ -42,7 +42,9 @@ jobs:
         run: python -m pytest backend/tests -q
 
       - name: Install frontend dependencies
-        run: npm --prefix web install
+        working-directory: web
+        run: npm install --no-audit --no-fund
 
       - name: Build frontend
-        run: npm --prefix web run build
+        working-directory: web
+        run: npm run build

@@ -275,11 +275,12 @@ Edit .env, then start the backend:
 uvicorn bioresearch.main:app --app-dir backend --host 127.0.0.1 --port 8000
 ~~~
 
-In a second PowerShell window:
+In a second PowerShell window, enter the frontend directory and start Vite:
 
 ~~~powershell
-npm --prefix web install
-npm --prefix web run dev
+Set-Location .\web
+npm install
+npm run dev
 ~~~
 
 Open:
