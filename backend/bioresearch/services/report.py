@@ -166,7 +166,7 @@ def build_markdown_report(
             "",
             "- The system does not infer raw-count provenance from integer-valued cells; the user must confirm the data source.",
             "- TPM, FPKM and Salmon quant.sf inputs are not converted into raw counts by this workflow.",
-            "- The report summarizes abstracts when available; it does not claim full-text review.",
+            "- Literature findings are based on abstract-level retrieval only when abstracts are available; the report does not claim full-text review.",
             "- Literature co-mention is not proof that a cited paper validates this experiment or establishes causality.",
             "- g:Profiler uses the supplied tested-gene universe as its custom background. Reactome uses its own service-side analysis background in this adapter.",
             "- QC plots are descriptive and do not replace biological interpretation or independent validation.",
