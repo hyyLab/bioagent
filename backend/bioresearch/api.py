@@ -352,6 +352,68 @@ def reject_task(task_id: str, payload: ApprovalRequest, db: Session = Depends(ge
     return approve_task(task_id, payload, db)
 
 
+@router.post("/tasks/{task_id}/retry", response_model=TaskOut, status_code=202)
+def retry_task(task_id: str, db: Session = Depends(get_db)):
+    source = _get_task(db, task_id)
+    if source.task_status not in {"interrupted", "failed"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Only interrupted or failed tasks can be retried manually.",
+        )
+    if source.input_type != "count_matrix":
+        raise HTTPException(
+            status_code=409,
+            detail="The current manual retry path is limited to local Count Matrix tasks.",
+        )
+    required_ids = {source.counts_dataset_id, source.metadata_dataset_id}
+    if None in required_ids:
+        raise HTTPException(
+            status_code=409,
+            detail="The original task no longer has both required dataset references.",
+        )
+    datasets = db.execute(
+        select(Dataset).where(
+            Dataset.id.in_(required_ids),
+            Dataset.project_id == source.project_id,
+        )
+    ).scalars().all()
+    if {item.id for item in datasets} != required_ids:
+        raise HTTPException(
+            status_code=409,
+            detail="One or more source datasets are missing or no longer belong to this project.",
+        )
+
+    retry = ResearchTask(
+        project_id=source.project_id,
+        task_name=(source.task_name[:192] + " (retry)"),
+        research_question=source.research_question,
+        input_type="count_matrix",
+        counts_dataset_id=source.counts_dataset_id,
+        metadata_dataset_id=source.metadata_dataset_id,
+        fastq_dataset_ids=[],
+        organism=source.organism,
+        analysis_config=dict(source.analysis_config or {}),
+        task_status="queued",
+        current_stage="queued",
+        approval_status="not_required",
+    )
+    db.add(retry)
+    db.flush()
+    db.add(
+        AgentEvent(
+            task_id=retry.id,
+            agent_name="SupervisorAgent",
+            event_type="task_retry_created",
+            input_summary={"source_task_id": source.id, "source_status": source.task_status},
+            output_summary={"new_task_id": retry.id, "automatic_replay": False},
+            status="queued",
+        )
+    )
+    db.commit()
+    db.refresh(retry)
+    return _task_out(retry)
+
+
 @router.post("/tasks/{task_id}/cancel", response_model=TaskOut)
 def cancel_task(task_id: str, db: Session = Depends(get_db)):
     task = _get_task(db, task_id)
