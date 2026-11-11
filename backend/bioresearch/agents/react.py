@@ -15,6 +15,7 @@ def run_optional_react_agent(
     tool_name: str,
     instruction: str,
     context: dict[str, Any],
+    additional_tools: list[Any] | None = None,
 ) -> str | None:
     """Run a bounded LangChain create_agent ReAct loop when an LLM is configured.
 
@@ -78,7 +79,7 @@ def run_optional_react_agent(
         )
         agent = create_agent(
             model=llm,
-            tools=[context_tool],
+            tools=[context_tool, *(additional_tools or [])],
             system_prompt=(
                 "You are a specialist in a biomedical research workflow. Use the supplied "
                 "read-only tool to inspect the available task facts, then provide a concise "
