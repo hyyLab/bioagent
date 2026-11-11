@@ -191,16 +191,29 @@ def _planner_node(state: ResearchState) -> dict[str, Any]:
             "treatment": config.get("treatment_group"),
             "direction": "treatment_vs_control",
         },
-        "analysis_tasks": [
-            "quality_control", "differential_expression", "functional_enrichment",
-            "literature_research", "scientific_review", "report_generation",
-        ],
-        "analysis_engine": "PyDESeq2" if task.input_type == "count_matrix" else "Galaxy",
+        "analysis_tasks": (
+            [
+                "quality_control", "differential_expression", "functional_enrichment",
+                "literature_research", "scientific_review", "report_generation",
+            ]
+            if task.input_type == "count_matrix"
+            else [
+                "local_fastq_validation", "sample_sheet_validation", "human_approval",
+                "galaxy_workflow_input_mapping",
+            ]
+        ),
+        "analysis_engine": "PyDESeq2" if task.input_type == "count_matrix" else "Galaxy (not yet invoked)",
         "human_approval_required": True,
         "missing_information": [],
         "method_selection_reason": (
             "PyDESeq2 accepts gene-level raw counts with sample-level metadata. "
             "TPM/FPKM and unsupported transcript quantification inputs are not converted."
+            if task.input_type == "count_matrix"
+            else (
+                "FASTQ files are validated locally first. The current task graph does not "
+                "upload reads or invoke Galaxy until a verified workflow input map and a "
+                "dedicated remote authorization flow are implemented."
+            )
         ),
     }
     if task.input_type == "count_matrix":
@@ -1099,10 +1112,11 @@ def _fastq_not_ready_node(state: ResearchState) -> dict[str, Any]:
     task = _get_task(state["task_id"])
     settings = get_settings()
     status = "config_required" if not settings.galaxy_configured else "workflow_mapping_required"
+    next_stage = "galaxy_configuration" if not settings.galaxy_configured else "workflow_mapping"
     _update_task(
         task.id,
         task_status=status,
-        current_stage="fastq_preflight",
+        current_stage=next_stage,
         error_message=(
             "Local FASTQ QC and human review completed, but end-to-end Galaxy execution is not "
             "wired yet. No FASTQ data was uploaded. A user-selected workflow input mapping and "
