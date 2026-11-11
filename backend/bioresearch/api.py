@@ -360,13 +360,25 @@ def cancel_task(task_id: str, db: Session = Depends(get_db)):
         "cancelled", "config_required", "workflow_mapping_required", "interrupted",
     }:
         raise HTTPException(status_code=409, detail=f"Task is already terminal: {task.task_status}.")
-    if task.task_status in {"queued", "awaiting_approval", "resume_pending"}:
+    previous_status = task.task_status
+    immediate = previous_status in {"queued", "awaiting_approval", "resume_pending"}
+    if immediate:
         task.task_status = "cancelled"
         task.current_stage = "cancelled"
         task.error_message = "Cancelled before analysis execution."
     else:
         task.task_status = "cancel_requested"
         task.current_stage = "cancellation_requested"
+    db.add(
+        AgentEvent(
+            task_id=task.id,
+            agent_name="SupervisorAgent",
+            event_type="task_cancelled" if immediate else "task_cancellation_requested",
+            input_summary={"previous_status": previous_status},
+            output_summary={"new_status": task.task_status},
+            status="cancelled" if immediate else "requested",
+        )
+    )
     db.commit()
     db.refresh(task)
     return _task_out(task)
