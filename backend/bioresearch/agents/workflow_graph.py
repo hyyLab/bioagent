@@ -300,22 +300,107 @@ def _workflow_execution_node(state: ResearchState) -> dict[str, Any]:
     if not qc.get("passed"):
         raise ValueError("QC no longer passes; dataset contents or configuration may have changed.")
 
-    run_optional_react_agent(
-        task_id=task.id,
-        agent_name="WorkflowExecutionAgent",
-        tool_name="inspect_execution_plan",
-        instruction="Inspect the validated execution metadata and selected contrast. Do not modify parameters or invent results.",
-        context={"n_samples": len(counts), "n_genes": len(counts.columns),
-                 "control": config.control_group, "treatment": config.treatment_group,
-                 "batch_column": config.batch_column, "engine": "PyDESeq2"},
-    )
     output_dir = _task_dir(task) / "differential_expression"
     output_dir.mkdir(parents=True, exist_ok=True)
-    record_event(task.id, "WorkflowExecutionAgent", "tool_call",
-                 tool_name="run_pydeseq2",
-                 input_summary={"n_samples": len(counts), "n_genes": len(counts.columns),
-                                "contrast": f"{config.treatment_group} vs {config.control_group}"})
-    summary = run_pydeseq2(counts, metadata, config, output_dir, task.organism or "hsapiens")
+    execution_cache: dict[str, Any] = {}
+
+    def execute_differential_expression() -> str:
+        # The closure is idempotent within this agent invocation. If the model repeats the
+        # same tool call, the existing result is returned instead of fitting twice.
+        if "summary" in execution_cache:
+            return json.dumps(
+                {key: execution_cache["summary"].get(key) for key in
+                 ("method", "n_samples", "n_genes_tested", "n_significant",
+                  "n_upregulated", "n_downregulated")},
+                ensure_ascii=False,
+            )
+        started = __import__("time").perf_counter()
+        record_event(
+            task.id, "WorkflowExecutionAgent", "tool_call",
+            tool_name="run_pydeseq2",
+            input_summary={
+                "n_samples": len(counts),
+                "n_genes": len(counts.columns),
+                "contrast": f"{config.treatment_group} vs {config.control_group}",
+                "design": "~batch + condition" if config.batch_column else "~condition",
+            },
+        )
+        summary_value = run_pydeseq2(
+            counts, metadata, config, output_dir, task.organism or "hsapiens"
+        )
+        execution_cache["summary"] = summary_value
+        record_event(
+            task.id, "WorkflowExecutionAgent", "tool_result",
+            tool_name="run_pydeseq2",
+            output_summary={key: summary_value.get(key) for key in
+                            ("method", "n_samples", "n_genes_tested", "n_significant",
+                             "n_upregulated", "n_downregulated")},
+            duration_ms=int((__import__("time").perf_counter() - started) * 1000),
+        )
+        return json.dumps(
+            {key: summary_value.get(key) for key in
+             ("method", "n_samples", "n_genes_tested", "n_significant",
+              "n_upregulated", "n_downregulated", "contrast")},
+            ensure_ascii=False,
+        )
+
+    try:
+        from langchain_core.tools import StructuredTool
+
+        differential_tool = StructuredTool.from_function(
+            func=execute_differential_expression,
+            name="run_pydeseq2",
+            description=(
+                "Execute the validated local differential-expression analysis using the "
+                "current task's confirmed gene-level raw counts, metadata, configured design, "
+                "and treatment-versus-control contrast. This is a real CPU analysis tool. "
+                "Call it once when execution is approved; do not infer or fabricate results."
+            ),
+        )
+        run_optional_react_agent(
+            task_id=task.id,
+            agent_name="WorkflowExecutionAgent",
+            tool_name="inspect_execution_plan",
+            instruction=(
+                "You are now at the approved analysis execution stage. Inspect the task "
+                "metadata using the read-only tool, then call run_pydeseq2 exactly once to "
+                "execute the validated analysis. Base your action on tool observations, not "
+                "assumptions. Summarize the tool's returned counts and status."
+            ),
+            context={
+                "n_samples": len(counts),
+                "n_genes": len(counts.columns),
+                "control": config.control_group,
+                "treatment": config.treatment_group,
+                "batch_column": config.batch_column,
+                "engine": "PyDESeq2",
+            },
+            additional_tools=[differential_tool],
+        )
+    except Exception as exc:
+        # LLM/tool setup failure does not invalidate deterministic execution. The failure
+        # is visible in events; the analysis itself still runs only once below.
+        record_event(
+            task.id, "WorkflowExecutionAgent", "agent_failed",
+            output_summary={"optional_react_tool_error": type(exc).__name__},
+            status="fallback",
+        )
+
+    if "summary" not in execution_cache:
+        # Deterministic fallback when no LLM is configured or the model declines/does not
+        # invoke the domain tool. This is explicitly a workflow call, not an Agent decision.
+        execution_cache["summary"] = run_pydeseq2(
+            counts, metadata, config, output_dir, task.organism or "hsapiens"
+        )
+        record_event(
+            task.id, "WorkflowExecutionAgent", "tool_result",
+            tool_name="run_pydeseq2",
+            output_summary={key: execution_cache["summary"].get(key) for key in
+                            ("method", "n_samples", "n_genes_tested", "n_significant",
+                             "n_upregulated", "n_downregulated")},
+            status="fallback_execution",
+        )
+    summary = execution_cache["summary"]
     _save_json(output_dir / "analysis_summary.json", summary)
     for filename, kind in [
         ("deseq2_results.csv", "differential_expression"),
