@@ -18,8 +18,7 @@ _SENSITIVE_KEYS = {
 }
 
 _SECRET_ASSIGNMENT_RE = re.compile(
-    r"""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|secret)\b
-    \s*[:=]\s*(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&]+)"""
+    r"""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|secret)\b\s*[:=]\s*(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&]+)"""
 )
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 
