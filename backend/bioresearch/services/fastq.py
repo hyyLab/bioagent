@@ -3,6 +3,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import re
+import zlib
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, TextIO
@@ -122,7 +123,7 @@ def _scan_fastq(path: Path) -> dict[str, Any]:
                 read_id_digest.update(b"\0")
                 min_length = sequence_length if min_length is None else min(min_length, sequence_length)
                 max_length = max(max_length, sequence_length)
-    except (OSError, UnicodeError, EOFError) as exc:
+    except (OSError, UnicodeError, EOFError, zlib.error) as exc:
         raise FastqValidationError(
             f"Unable to read FASTQ file {path.name}: {type(exc).__name__}."
         ) from exc

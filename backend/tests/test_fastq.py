@@ -204,3 +204,19 @@ def test_mismatch_after_first_r1_r2_read_is_detected(tmp_path):
         "R1/R2 primary read identifiers or ordering do not match" in item
         for item in report["blockers"]
     )
+
+
+def test_corrupt_compressed_stream_is_a_fastq_validation_error(tmp_path, monkeypatch):
+    import zlib
+
+    from bioresearch.services import fastq as fastq_service
+
+    path = _write_fastq(tmp_path / "SampleA.fastq.gz", _record("read001", 1))
+
+    def broken_records(_handle, _file_name):
+        raise zlib.error("incorrect data check")
+
+    monkeypatch.setattr(fastq_service, "_iter_fastq_records", broken_records)
+
+    with pytest.raises(FastqValidationError, match="zlib.error"):
+        fastq_service._scan_fastq(path)
