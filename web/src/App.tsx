@@ -636,6 +636,8 @@ function TaskOverview({ task, events, results, onApprove, onCancel, onRetry, bus
   const plan = task.research_plan ?? {};
   const review = task.review_result ?? {};
   const plots = results.filter((item) => item.result_type.startsWith("plot:"));
+  const qcGroups = qc.group_counts ?? qc.condition_counts ?? {};
+  const isFastq = task.input_type === "fastq";
   return (
     <div className="task-overview">
       <div className="task-heading-row">
@@ -660,7 +662,7 @@ function TaskOverview({ task, events, results, onApprove, onCancel, onRetry, bus
       </div>
       {task.task_status === "awaiting_approval" && (
         <div className="approval-panel">
-          <div><span className="approval-mark"><Icon name="clock" /></span><div><strong>Human approval required</strong><p>QC passed. Review the plan and warnings below before allowing differential analysis to run.</p></div></div>
+          <div><span className="approval-mark"><Icon name="clock" /></span><div><strong>Human approval required</strong><p>QC passed. Review the plan and QC findings below before allowing the next workflow stage to proceed.</p></div></div>
           <div className="approval-actions"><button className="secondary-button" disabled={busy} onClick={() => onApprove(false)}>Reject plan</button><button className="primary-button" disabled={busy} onClick={() => onApprove(true)}><Icon name="check" /> Approve and continue</button></div>
         </div>
       )}
@@ -682,10 +684,10 @@ function TaskOverview({ task, events, results, onApprove, onCancel, onRetry, bus
         </section>
         <section className="panel">
           <div className="panel-heading"><div><h3>Data quality report</h3><p className="muted">Deterministic QC checks</p></div>{qc.passed !== undefined && <span className={\`mini-badge \${qc.passed ? "good" : "bad"}\`}>{qc.passed ? "Passed" : "Blocked"}</span>}</div>
-          {qc.n_samples !== undefined ? <div className="qc-metrics"><div><strong>{qc.n_samples}</strong><small>Samples</small></div><div><strong>{qc.n_genes}</strong><small>Genes</small></div><div><strong>{Object.keys(qc.group_counts ?? {}).length}</strong><small>Groups</small></div></div> : <p className="muted">QC report not available yet.</p>}
+          {qc.n_samples !== undefined ? <div className="qc-metrics"><div><strong>{qc.n_samples_selected ?? qc.n_samples}</strong><small>Samples in contrast</small></div><div><strong>{isFastq ? qc.n_files ?? 0 : qc.n_genes ?? 0}</strong><small>{isFastq ? "FASTQ files" : "Genes"}</small></div><div><strong>{Object.keys(qcGroups).length}</strong><small>Groups</small></div></div> : <p className="muted">QC report not available yet.</p>}
           {(qc.blockers ?? []).map((item: string) => <div className="qc-message error" key={item}>{item}</div>)}
           {(qc.warnings ?? []).map((item: string) => <div className="qc-message warning" key={item}>{item}</div>)}
-          {qc.group_counts && <div className="group-counts">{Object.entries(qc.group_counts).map(([key, value]) => <span key={key}>{key}<strong>{String(value)}</strong></span>)}</div>}
+          {Object.keys(qcGroups).length > 0 && <div className="group-counts">{Object.entries(qcGroups).map(([key, value]) => <span key={key}>{key}<strong>{String(value)}</strong></span>)}</div>}
         </section>
       </div>
       {results.length > 0 && (
