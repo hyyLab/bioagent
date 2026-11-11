@@ -77,4 +77,4 @@ def test_pydeseq2_synthetic_data_integration(tmp_path):
     assert known_down.median() < 0
     assert (tmp_path / "de" / "analysis_metadata.json").is_file()
     assert (tmp_path / "de" / "normalized_counts.csv").is_file()
-    assert (tmp_path / "de" / "volcano.png").is_file()
+    assert (tmp_path / "de" / "plots" / "volcano.png").is_file()
