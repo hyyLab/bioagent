@@ -638,6 +638,9 @@ function TaskOverview({ task, events, results, onApprove, onCancel, onRetry, bus
   const plots = results.filter((item) => item.result_type.startsWith("plot:"));
   const qcGroups = qc.group_counts ?? qc.condition_counts ?? {};
   const isFastq = task.input_type === "fastq";
+  const workflowStages = isFastq
+    ? ["planning", "fastq_preflight", "human_approval", "galaxy_configuration", "workflow_mapping"]
+    : ["planning", "data_qc", "human_approval", "differential_expression", "biology_and_evidence", "scientific_review", "completed"];
   return (
     <div className="task-overview">
       <div className="task-heading-row">
@@ -654,10 +657,10 @@ function TaskOverview({ task, events, results, onApprove, onCancel, onRetry, bus
         </div>
       )}
       <div className="stage-strip">
-        {["planning", "data_qc", "human_approval", "differential_expression", "biology_and_evidence", "scientific_review", "completed"].map((stage, index) => {
-          const currentIndex = ["planning", "data_qc", "human_approval", "differential_expression", "biology_and_evidence", "scientific_review", "completed"].indexOf(task.current_stage);
+        {workflowStages.map((stage, index) => {
+          const currentIndex = workflowStages.indexOf(task.current_stage);
           const complete = currentIndex > index || task.task_status === "succeeded";
-          return <div className={\`stage-item \${complete ? "done" : currentIndex === index ? "current" : ""}\`} key={stage}><span>{complete ? <Icon name="check" /> : index + 1}</span><small>{stage.replaceAll("_", " ")}</small></div>;
+          return <div className={`stage-item ${complete ? "done" : currentIndex === index ? "current" : ""}`} key={stage}><span>{complete ? <Icon name="check" /> : index + 1}</span><small>{stage.replaceAll("_", " ")}</small></div>;
         })}
       </div>
       {task.task_status === "awaiting_approval" && (
