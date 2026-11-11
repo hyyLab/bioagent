@@ -1,0 +1,7 @@
+sample,condition,batch,cell_line
+S1,control,B1,HepG2
+S2,control,B2,HepG2
+S3,control,B1,HepG2
+S4,treated,B2,HepG2
+S5,treated,B1,HepG2
+S6,treated,B2,HepG2

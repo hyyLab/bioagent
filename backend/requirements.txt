@@ -1,0 +1,32 @@
+# BioResearch Agent - backend dependencies
+# Python >= 3.12 required (PyDESeq2 >= 0.5 requires Python 3.12+)
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30
+pydantic>=2.8
+pydantic-settings>=2.4
+sqlalchemy>=2.0
+python-multipart>=0.0.9
+
+# Workflow orchestration
+langgraph>=1.0
+langgraph-checkpoint-sqlite>=2.0
+langchain-core>=0.3
+
+# Bioinformatics
+pydeseq2>=0.5.0          # DESeq2 re-implementation in Python (NOT R DESeq2)
+pandas>=2.2
+numpy>=1.26
+scipy>=1.11
+matplotlib>=3.8
+
+# External services
+bioblend>=1.2            # Galaxy REST API client
+requests>=2.31
+httpx>=0.27
+
+# Report generation
+markdown>=3.6
+reportlab>=4.2
+
+# Dev / test
+pytest>=8.0

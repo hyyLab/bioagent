@@ -1,0 +1,7 @@
+sample,condition,batch,cell_line
+CTRL_1,control,B1,HepG2
+CTRL_2,control,B2,HepG2
+CTRL_3,control,B1,HepG2
+TRT_1,treated,B2,HepG2
+TRT_2,treated,B1,HepG2
+TRT_3,treated,B2,HepG2
