@@ -681,6 +681,7 @@ def _biology_node(state: ResearchState) -> dict[str, Any]:
             ensure_ascii=False,
         )
 
+    agent_assessment: str | None = None
     try:
         from langchain_core.tools import StructuredTool
 
@@ -702,7 +703,7 @@ def _biology_node(state: ResearchState) -> dict[str, Any]:
                 "Returned abstracts are not full-text articles and are not proof of causality."
             ),
         )
-        run_optional_react_agent(
+        agent_assessment = run_optional_react_agent(
             task_id=task.id,
             agent_name="BiologyEvidenceAgent",
             tool_name="inspect_evidence_context",
@@ -785,6 +786,11 @@ def _biology_node(state: ResearchState) -> dict[str, Any]:
         "supporting_evidence": [],
         "contradictory_evidence": [],
         "unassessed_evidence": [paper.get("pmid") for paper in literature if paper.get("pmid")],
+        "llm_evidence_assessment": (agent_assessment or "")[:5000],
+        "llm_assessment_status": (
+            "available" if agent_assessment else
+            "not_configured" if not get_settings().llm_configured else "no_assessment_returned"
+        ),
     }
     record_event(
         task.id, "BiologyEvidenceAgent", "agent_completed",
