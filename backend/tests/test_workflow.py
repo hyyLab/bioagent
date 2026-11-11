@@ -9,6 +9,7 @@ def test_fastapi_application_imports_and_exposes_health_route():
     assert "/api/health" in paths
     assert "/api/tasks/{task_id}/events/stream" in paths
     assert "/api/tasks/{task_id}/results/table" in paths
+    assert "/api/tasks/{task_id}/retry" in paths
 
 
 def test_langgraph_workflow_compiles_with_expected_stages():
