@@ -51,7 +51,7 @@ class ResearchTask(Base):
     task_name: Mapped[str] = mapped_column(String(200), nullable=False)
     research_question: Mapped[str] = mapped_column(Text, nullable=False)
     input_type: Mapped[str] = mapped_column(String(30), nullable=False, default="count_matrix")
-    counts_dataset_id: Mapped[str | None] = mapped_column(ForeignKey("datasets.id"), nullable=True)
+    counts_dataset_id: Mapped[str | None] = mapped_column(ForeignKey("datasets.id", ondelete="SET NULL"), nullable=True)
     metadata_dataset_id: Mapped[str | None] = mapped_column(ForeignKey("datasets.id"), nullable=True)
     fastq_dataset_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     task_status: Mapped[str] = mapped_column(String(40), default="queued", index=True)
