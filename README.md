@@ -178,7 +178,7 @@ The app is local-first but does not include multi-user authentication or project
 ├── backend/
 │   ├── bioresearch/
 │   │   ├── agents/              # Shared state, ReAct wrapper, LangGraph workflow
-│   │   ├── services/            # QC, PyDESeq2, plots, enrichment, PubMed, Galaxy, reports
+│   │   ├── services/            # QC, FASTQ preflight, PyDESeq2, plots, enrichment, PubMed, Galaxy, reports
 │   │   ├── api.py               # FastAPI routes and application lifespan
 │   │   ├── config.py            # Environment configuration
 │   │   ├── db.py                # SQLAlchemy engine and SQLite initialization
@@ -209,6 +209,7 @@ storage/
         └── tasks/
             └── {task_id}/
                 ├── differential_expression/
+                ├── fastq_preflight/
                 ├── enrichment/
                 ├── literature/
                 └── reports/
@@ -359,7 +360,9 @@ Current test coverage includes:
 - Normalized expression and unconfirmed raw-count provenance blocking.
 - Matrix/metadata sample mismatch.
 - Duplicate gene IDs.
-- Batch/condition rank deficiency.
+- Batch/condition rank deficiency and selected-contrast QC scoping.
+- Leading-zero sample/gene ID preservation and metadata header normalization.
+- FASTQ parsing, gzip files, R1/R2 pairing, lane grouping, read-count matching, and sample metadata matching.
 - Both matrix orientations.
 - Storage path traversal.
 - Filename handling.
