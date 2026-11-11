@@ -312,6 +312,7 @@ function App() {
 
   function openProject(project: Project) {
     setSelectedProject(project);
+    setProjectOrganism(project.organism ?? "hsapiens");
     setSelectedTask(null);
     setView("workspace");
     setTab("overview");
