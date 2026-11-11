@@ -208,6 +208,7 @@ def _data_qc_node(state: ResearchState) -> dict[str, Any]:
 
     def inspect_validated_matrix() -> str:
         # Cached tool result makes repeated model calls read-only and idempotent.
+        _ensure_active(task.id)
         if "report" not in qc_cache:
             started = time.perf_counter()
             record_event(
@@ -317,6 +318,7 @@ def _approval_node(state: ResearchState) -> dict[str, Any]:
         "qc_report": state.get("qc_report", {}),
         "message": "Review the research plan and QC report before differential analysis.",
     })
+    _ensure_active(task.id)
     approved = bool(decision.get("approved")) if isinstance(decision, dict) else bool(decision)
     approval_record = decision if isinstance(decision, dict) else {"approved": approved}
     _update_task(task.id,
@@ -343,6 +345,7 @@ def _blocked_node(state: ResearchState) -> dict[str, Any]:
 
 
 def _rejected_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
     task = _get_task(state["task_id"])
     _update_task(task.id, task_status="rejected", current_stage="approval_rejected")
     record_event(task.id, "SupervisorAgent", "agent_completed",
@@ -484,6 +487,7 @@ def _workflow_execution_node(state: ResearchState) -> dict[str, Any]:
                              "n_upregulated", "n_downregulated")},
             status="fallback_execution",
         )
+    _ensure_active(task.id)
     summary = execution_cache["summary"]
     _save_json(output_dir / "analysis_summary.json", summary)
     for filename, kind in [
@@ -536,6 +540,7 @@ def _biology_node(state: ResearchState) -> dict[str, Any]:
 
     def run_functional_enrichment() -> str:
         # Run once per task-node invocation even if the model repeats the tool call.
+        _ensure_active(task.id)
         if "enrichment" not in evidence_cache:
             started = time.perf_counter()
             record_event(
@@ -601,6 +606,7 @@ def _biology_node(state: ResearchState) -> dict[str, Any]:
     def search_pubmed_evidence() -> str:
         # Always use the enrichment observation first, so literature queries can include
         # the actual pathways returned by the external analysis service.
+        _ensure_active(task.id)
         if "enrichment" not in evidence_cache:
             run_functional_enrichment()
         if "literature" not in evidence_cache:
@@ -724,6 +730,7 @@ def _biology_node(state: ResearchState) -> dict[str, Any]:
     if "literature" not in evidence_cache:
         search_pubmed_evidence()
 
+    _ensure_active(task.id)
     enrichment = evidence_cache["enrichment"]
     literature_data = evidence_cache["literature"]
     literature = literature_data["records"]
