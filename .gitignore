@@ -11,6 +11,7 @@ htmlcov/
 node_modules/
 frontend/dist/
 frontend/.vite/
+*.tsbuildinfo
 
 # Runtime data (never commit credentials or user data)
 .env
