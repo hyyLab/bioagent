@@ -252,3 +252,28 @@ def test_large_fractional_counts_are_not_rounded_into_valid_raw_counts(tmp_path)
     report, _, _ = inspect_count_matrix(count_path, metadata_path, _config())
     assert report["passed"] is False
     assert any("non-integer" in item for item in report["blockers"])
+
+
+
+def test_metadata_headers_are_trimmed_before_column_lookup(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    metadata = pd.read_csv(metadata_path)
+    metadata.columns = [" sample_id ", " condition "]
+    metadata.to_csv(metadata_path, index=False)
+
+    report, _, aligned_metadata = inspect_count_matrix(
+        count_path, metadata_path, _config()
+    )
+    assert report["passed"] is True
+    assert aligned_metadata.index.name == "sample_id"
+    assert "condition" in aligned_metadata.columns
+
+
+def test_duplicate_metadata_headers_after_trimming_are_rejected(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    metadata = pd.read_csv(metadata_path)
+    metadata[" condition "] = metadata["condition"]
+    metadata.to_csv(metadata_path, index=False)
+
+    with pytest.raises(MatrixValidationError, match="duplicate column names"):
+        inspect_count_matrix(count_path, metadata_path, _config())
