@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+
+from bioresearch.schemas import AnalysisConfig
+from bioresearch.services.qc import MatrixValidationError, inspect_count_matrix
+
+
+def _write_dataset(tmp_path, *, fractional: bool = False, negative: bool = False):
+    counts = pd.DataFrame(
+        {
+            "gene_id": ["ENSG000001", "ENSG000002", "ENSG000003"],
+            "C1": [100.5 if fractional else 100, -1 if negative else 120, 5],
+            "C2": [110, 115, 8],
+            "T1": [250, 130, 6],
+            "T2": [270, 140, 7],
+        }
+    )
+    metadata = pd.DataFrame(
+        {
+            "sample_id": ["C1", "C2", "T1", "T2"],
+            "condition": ["Control", "Control", "Treated", "Treated"],
+        }
+    )
+    count_path = tmp_path / "counts.csv"
+    metadata_path = tmp_path / "metadata.csv"
+    counts.to_csv(count_path, index=False)
+    metadata.to_csv(metadata_path, index=False)
+    return count_path, metadata_path
+
+
+def _config(**overrides) -> AnalysisConfig:
+    values = {
+        "control_group": "Control",
+        "treatment_group": "Treated",
+        "counts_kind": "raw_counts",
+        "raw_counts_provenance_confirmed": True,
+        "min_count": 1,
+        "min_samples": 2,
+    }
+    values.update(overrides)
+    return AnalysisConfig(**values)
+
+
+def test_valid_raw_count_matrix_passes(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    report, counts, metadata = inspect_count_matrix(
+        count_path, metadata_path, _config()
+    )
+
+    assert report["passed"] is True
+    assert report["n_samples"] == 4
+    assert report["n_genes"] == 3
+    assert list(counts.index) == ["C1", "C2", "T1", "T2"]
+    assert metadata.loc["T1", "condition"] == "Treated"
+
+
+@pytest.mark.parametrize("kind", ["tpm", "fpkm", "salmon_quant", "unknown"])
+def test_non_raw_count_inputs_are_blocked(tmp_path, kind):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    report, _, _ = inspect_count_matrix(
+        count_path, metadata_path, _config(counts_kind=kind)
+    )
+
+    assert report["passed"] is False
+    assert report["blockers"]
+
+
+def test_integer_values_do_not_replace_raw_count_provenance(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    report, _, _ = inspect_count_matrix(
+        count_path, metadata_path,
+        _config(raw_counts_provenance_confirmed=False),
+    )
+
+    assert report["passed"] is False
+    assert any("provenance" in item.lower() for item in report["blockers"])
+
+
+def test_non_integer_values_are_blocked(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path, fractional=True)
+    report, _, _ = inspect_count_matrix(count_path, metadata_path, _config())
+
+    assert report["passed"] is False
+    assert any("non-integer" in item for item in report["blockers"])
+
+
+def test_negative_values_are_rejected(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path, negative=True)
+
+    with pytest.raises(MatrixValidationError, match="Negative"):
+        inspect_count_matrix(count_path, metadata_path, _config())
+
+
+def test_matrix_metadata_mismatch_is_rejected(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    metadata = pd.read_csv(metadata_path)
+    metadata.loc[metadata["sample_id"] == "T2", "sample_id"] = "OTHER"
+    metadata.to_csv(metadata_path, index=False)
+
+    with pytest.raises(MatrixValidationError, match="sample IDs do not match"):
+        inspect_count_matrix(count_path, metadata_path, _config())
+
+
+def test_duplicate_gene_ids_are_rejected(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    counts = pd.read_csv(count_path)
+    counts.loc[1, "gene_id"] = counts.loc[0, "gene_id"]
+    counts.to_csv(count_path, index=False)
+
+    with pytest.raises(MatrixValidationError, match="Duplicate identifiers"):
+        inspect_count_matrix(count_path, metadata_path, _config())
+
+
+def test_perfect_batch_condition_confounding_is_blocked(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    metadata = pd.read_csv(metadata_path)
+    metadata["batch"] = ["B1", "B1", "B2", "B2"]
+    metadata.to_csv(metadata_path, index=False)
+
+    report, _, _ = inspect_count_matrix(
+        count_path, metadata_path, _config(batch_column="batch")
+    )
+    assert report["passed"] is False
+    assert any("rank deficient" in item for item in report["blockers"])
+
+
+def test_samples_by_genes_orientation_is_supported(tmp_path):
+    count_path, metadata_path = _write_dataset(tmp_path)
+    counts = pd.read_csv(count_path).set_index("gene_id").T
+    counts.index.name = "sample_id"
+    counts.to_csv(count_path)
+
+    report, matrix, _ = inspect_count_matrix(
+        count_path,
+        metadata_path,
+        _config(matrix_orientation="samples_by_genes"),
+    )
+    assert report["passed"] is True
+    assert matrix.shape == (4, 3)

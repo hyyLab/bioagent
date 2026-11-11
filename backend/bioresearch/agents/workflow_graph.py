@@ -1,0 +1,654 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+
+from bioresearch.agents.react import run_optional_react_agent
+from bioresearch.agents.state import ResearchState
+from bioresearch.config import get_settings
+from bioresearch.db import SessionLocal
+from bioresearch.models import AnalysisResult, Dataset, EvidenceRecord, Report, ResearchTask
+from bioresearch.schemas import AnalysisConfig
+from bioresearch.services.differential import run_pydeseq2
+from bioresearch.services.enrichment import run_enrichment_bundle
+from bioresearch.services.events import record_event
+from bioresearch.services.literature import retrieve_relevant_abstracts
+from bioresearch.services.qc import MatrixValidationError, inspect_count_matrix
+from bioresearch.services.report import build_markdown_report
+from bioresearch.services.storage import resolve_storage_path, safe_child
+
+
+_CHECKPOINTER: SqliteSaver | None = None
+_CHECKPOINT_CONNECTION: sqlite3.Connection | None = None
+_GRAPH = None
+
+
+def _ensure_active(task_id: str) -> None:
+    db = SessionLocal()
+    try:
+        task = db.get(ResearchTask, task_id)
+        if task is None:
+            raise ValueError("Task not found.")
+        if task.task_status == "cancel_requested":
+            raise RuntimeError("Task cancellation requested by user.")
+    finally:
+        db.close()
+
+
+def _get_task(task_id: str) -> ResearchTask:
+    db = SessionLocal()
+    try:
+        task = db.get(ResearchTask, task_id)
+        if task is None:
+            raise ValueError("Task not found.")
+        db.expunge(task)
+        return task
+    finally:
+        db.close()
+
+
+def _update_task(task_id: str, **values: Any) -> None:
+    db = SessionLocal()
+    try:
+        task = db.get(ResearchTask, task_id)
+        if task is None:
+            raise ValueError("Task not found.")
+        for key, value in values.items():
+            setattr(task, key, value)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _task_dir(task: ResearchTask) -> Path:
+    return safe_child(get_settings().storage_path, "projects", task.project_id, "tasks", task.id)
+
+
+def _load_datasets(task: ResearchTask) -> tuple[Dataset, Dataset]:
+    db = SessionLocal()
+    try:
+        counts = db.get(Dataset, task.counts_dataset_id)
+        metadata = db.get(Dataset, task.metadata_dataset_id)
+        if not counts or not metadata:
+            raise ValueError("Counts matrix or sample metadata dataset no longer exists.")
+        if counts.project_id != task.project_id or metadata.project_id != task.project_id:
+            raise ValueError("Task dataset/project relationship is invalid.")
+        db.expunge(counts)
+        db.expunge(metadata)
+        return counts, metadata
+    finally:
+        db.close()
+
+
+def _add_result(task_id: str, result_type: str, path: Path, metadata: dict | None = None) -> None:
+    root = get_settings().storage_path.resolve()
+    relative = path.resolve().relative_to(root).as_posix()
+    db = SessionLocal()
+    try:
+        item = (
+            db.query(AnalysisResult)
+            .filter(
+                AnalysisResult.task_id == task_id,
+                AnalysisResult.result_type == result_type,
+            )
+            .first()
+        )
+        if item:
+            item.file_path = relative
+            item.metadata_json = metadata or {}
+        else:
+            db.add(
+                AnalysisResult(
+                    task_id=task_id,
+                    result_type=result_type,
+                    file_path=relative,
+                    metadata_json=metadata or {},
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+
+def _save_json(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+
+
+def _supervisor_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
+    task = _get_task(state["task_id"])
+    record_event(task.id, "SupervisorAgent", "agent_started",
+                 input_summary={"task_name": task.task_name, "input_type": task.input_type})
+    run_optional_react_agent(
+        task_id=task.id,
+        agent_name="SupervisorAgent",
+        tool_name="inspect_task_overview",
+        instruction="Inspect this research task overview and identify workflow stages and safety gates. Do not infer missing experiment facts.",
+        context={
+            "research_question": task.research_question,
+            "input_type": task.input_type,
+            "organism": task.organism,
+            "llm_configured": get_settings().llm_configured,
+            "galaxy_configured": get_settings().galaxy_configured,
+        },
+    )
+    record_event(task.id, "SupervisorAgent", "agent_handoff",
+                 output_summary={"next_agent": "ResearchPlannerAgent"})
+    return {"current_agent": "SupervisorAgent", "current_stage": "planning"}
+
+
+def _planner_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
+    task = _get_task(state["task_id"])
+    config = task.analysis_config or {}
+    plan = {
+        "research_goal": task.research_question,
+        "organism": task.organism,
+        "experiment_type": "Bulk RNA-seq",
+        "input_type": task.input_type,
+        "comparison": {
+            "control": config.get("control_group"),
+            "treatment": config.get("treatment_group"),
+            "direction": "treatment_vs_control",
+        },
+        "analysis_tasks": [
+            "quality_control", "differential_expression", "functional_enrichment",
+            "literature_research", "scientific_review", "report_generation",
+        ],
+        "analysis_engine": "PyDESeq2" if task.input_type == "count_matrix" else "Galaxy",
+        "human_approval_required": True,
+        "missing_information": [],
+        "method_selection_reason": (
+            "PyDESeq2 accepts gene-level raw counts with sample-level metadata. "
+            "TPM/FPKM and unsupported transcript quantification inputs are not converted."
+        ),
+    }
+    if task.input_type == "count_matrix":
+        required = ["control_group", "treatment_group", "counts_kind"]
+        plan["missing_information"] = [
+            field for field in required if config.get(field) in (None, "", "unknown")
+        ]
+        if config.get("raw_counts_provenance_confirmed") is not True:
+            plan["missing_information"].append("raw_count_provenance_confirmation")
+    else:
+        plan["missing_information"] = ["Galaxy workflow input mapping and explicit remote upload consent"]
+
+    run_optional_react_agent(
+        task_id=task.id,
+        agent_name="ResearchPlannerAgent",
+        tool_name="inspect_research_request",
+        instruction="Review this structured plan for missing information or method/data-type mismatches. Do not guess missing fields.",
+        context=plan,
+    )
+    _update_task(task.id, research_plan=plan,
+                 current_stage="data_qc" if task.input_type == "count_matrix" else "fastq_preflight")
+    record_event(task.id, "ResearchPlannerAgent", "agent_completed",
+                 output_summary={"analysis_tasks": plan["analysis_tasks"],
+                                 "missing_information": plan["missing_information"]})
+    return {"research_plan": plan, "current_agent": "ResearchPlannerAgent"}
+
+
+def _data_qc_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
+    task = _get_task(state["task_id"])
+    record_event(task.id, "DataQCAgent", "agent_started")
+    config = AnalysisConfig.model_validate(task.analysis_config)
+    counts_ds, metadata_ds = _load_datasets(task)
+    try:
+        report, _, _ = inspect_count_matrix(
+            resolve_storage_path(counts_ds.storage_path),
+            resolve_storage_path(metadata_ds.storage_path),
+            config,
+        )
+    except MatrixValidationError as exc:
+        report = {"passed": False, "blockers": [str(exc)], "warnings": []}
+
+    run_optional_react_agent(
+        task_id=task.id,
+        agent_name="DataQCAgent",
+        tool_name="inspect_data_quality_report",
+        instruction="Explain QC blockers versus warnings. Do not silently remove samples or override a blocking check.",
+        context=report,
+    )
+    passed = bool(report.get("passed"))
+    _update_task(
+        task.id,
+        qc_report=report,
+        task_status="awaiting_approval" if passed else "blocked",
+        current_stage="human_approval" if passed else "qc_blocked",
+        approval_status="pending" if passed else "not_granted",
+    )
+    record_event(
+        task.id, "DataQCAgent", "agent_completed", tool_name="inspect_count_matrix",
+        output_summary={"passed": passed, "n_samples": report.get("n_samples"),
+                        "n_genes": report.get("n_genes"),
+                        "blocker_count": len(report.get("blockers", [])),
+                        "warning_count": len(report.get("warnings", []))},
+        status="success" if passed else "blocked",
+    )
+    return {"qc_report": report, "current_agent": "DataQCAgent"}
+
+
+def _route_after_qc(state: ResearchState) -> str:
+    return "approval" if (state.get("qc_report") or {}).get("passed") else "blocked"
+
+
+def _approval_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
+    task = _get_task(state["task_id"])
+    record_event(task.id, "SupervisorAgent", "human_approval_requested",
+                 output_summary={"gate": "research_plan_and_qc", "status": "pending"})
+    decision = interrupt({
+        "kind": "research_plan_approval",
+        "task_id": task.id,
+        "research_plan": state.get("research_plan", {}),
+        "qc_report": state.get("qc_report", {}),
+        "message": "Review the research plan and QC report before differential analysis.",
+    })
+    approved = bool(decision.get("approved")) if isinstance(decision, dict) else bool(decision)
+    approval_record = decision if isinstance(decision, dict) else {"approved": approved}
+    _update_task(task.id,
+                 approval_status="approved" if approved else "rejected",
+                 approval_response=approval_record)
+    record_event(task.id, "SupervisorAgent", "human_approval",
+                 output_summary={"approved": approved,
+                                 "comment": str(approval_record.get("comment", ""))[:500]},
+                 status="approved" if approved else "rejected")
+    return {"approval_decision": approved}
+
+
+def _route_after_approval(state: ResearchState) -> str:
+    return "workflow_execution" if state.get("approval_decision") is True else "rejected"
+
+
+def _blocked_node(state: ResearchState) -> dict[str, Any]:
+    task = _get_task(state["task_id"])
+    record_event(task.id, "SupervisorAgent", "agent_completed",
+                 output_summary={"terminal_status": "blocked",
+                                 "reason": "Data/QC blockers must be resolved."},
+                 status="blocked")
+    return {"current_stage": "qc_blocked"}
+
+
+def _rejected_node(state: ResearchState) -> dict[str, Any]:
+    task = _get_task(state["task_id"])
+    _update_task(task.id, task_status="rejected", current_stage="approval_rejected")
+    record_event(task.id, "SupervisorAgent", "agent_completed",
+                 output_summary={"terminal_status": "rejected"}, status="rejected")
+    return {"current_stage": "approval_rejected"}
+
+
+def _workflow_execution_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
+    task = _get_task(state["task_id"])
+    _update_task(task.id, task_status="running", current_stage="differential_expression")
+    config = AnalysisConfig.model_validate(task.analysis_config)
+    counts_ds, metadata_ds = _load_datasets(task)
+    qc, counts, metadata = inspect_count_matrix(
+        resolve_storage_path(counts_ds.storage_path),
+        resolve_storage_path(metadata_ds.storage_path),
+        config,
+    )
+    if not qc.get("passed"):
+        raise ValueError("QC no longer passes; dataset contents or configuration may have changed.")
+
+    run_optional_react_agent(
+        task_id=task.id,
+        agent_name="WorkflowExecutionAgent",
+        tool_name="inspect_execution_plan",
+        instruction="Inspect the validated execution metadata and selected contrast. Do not modify parameters or invent results.",
+        context={"n_samples": len(counts), "n_genes": len(counts.columns),
+                 "control": config.control_group, "treatment": config.treatment_group,
+                 "batch_column": config.batch_column, "engine": "PyDESeq2"},
+    )
+    output_dir = _task_dir(task) / "differential_expression"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    record_event(task.id, "WorkflowExecutionAgent", "tool_call",
+                 tool_name="run_pydeseq2",
+                 input_summary={"n_samples": len(counts), "n_genes": len(counts.columns),
+                                "contrast": f"{config.treatment_group} vs {config.control_group}"})
+    summary = run_pydeseq2(counts, metadata, config, output_dir, task.organism or "hsapiens")
+    _save_json(output_dir / "analysis_summary.json", summary)
+    for filename, kind in [
+        ("deseq2_results.csv", "differential_expression"),
+        ("significant_genes.csv", "significant_genes"),
+        ("upregulated_genes.csv", "upregulated_genes"),
+        ("downregulated_genes.csv", "downregulated_genes"),
+        ("normalized_counts.csv", "normalized_counts"),
+        ("filtered_raw_counts.csv", "filtered_raw_counts"),
+        ("tested_genes.csv", "tested_genes"),
+        ("analysis_metadata.json", "analysis_metadata"),
+        ("analysis_summary.json", "differential_summary"),
+    ]:
+        _add_result(task.id, kind, output_dir / filename,
+                    summary if kind == "differential_summary" else None)
+    for plot_name in summary.get("plots", []):
+        _add_result(task.id, "plot:" + plot_name, output_dir / "plots" / plot_name)
+    record_event(task.id, "WorkflowExecutionAgent", "tool_result",
+                 tool_name="run_pydeseq2",
+                 output_summary={key: summary.get(key) for key in
+                                 ("method", "n_genes_tested", "n_significant",
+                                  "n_upregulated", "n_downregulated")})
+    record_event(task.id, "WorkflowExecutionAgent", "agent_handoff",
+                 output_summary={"next_agent": "BiologyEvidenceAgent"})
+    return {"analysis_summary": summary, "current_agent": "WorkflowExecutionAgent",
+            "current_stage": "biology_and_evidence"}
+
+
+def _biology_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
+    task = _get_task(state["task_id"])
+    record_event(task.id, "BiologyEvidenceAgent", "agent_started")
+    task_dir = _task_dir(task)
+    de_dir = task_dir / "differential_expression"
+    enrichment_dir = task_dir / "enrichment"
+    config = AnalysisConfig.model_validate(task.analysis_config)
+
+    try:
+        enrichment = run_enrichment_bundle(
+            de_dir / "deseq2_results.csv",
+            de_dir / "tested_genes.csv",
+            task.organism or "hsapiens",
+            enrichment_dir,
+            alpha=config.alpha,
+            min_abs_log2_fold_change=config.min_abs_log2_fold_change,
+        )
+    except Exception as exc:
+        enrichment = {
+            "errors": [{"service": "enrichment_pipeline", "error_type": type(exc).__name__}],
+            "upregulated": {"gene_count": 0, "go": [], "reactome": {}},
+            "downregulated": {"gene_count": 0, "go": [], "reactome": {}},
+        }
+        _save_json(enrichment_dir / "enrichment_summary.json", enrichment)
+    _add_result(task.id, "enrichment_summary", enrichment_dir / "enrichment_summary.json")
+    for direction in ("upregulated", "downregulated"):
+        for kind in ("go", "reactome"):
+            path = enrichment_dir / f"{kind}_{direction}.csv"
+            if path.is_file():
+                _add_result(task.id, f"{kind}_{direction}", path)
+
+    result_table = pd.read_csv(de_dir / "deseq2_results.csv")
+    significant = result_table[
+        result_table["padj"].notna()
+        & (result_table["padj"] < config.alpha)
+        & (result_table["log2FoldChange"].abs() >= config.min_abs_log2_fold_change)
+    ]
+    ranked = significant.assign(abs_lfc=significant["log2FoldChange"].abs()).sort_values(
+        ["padj", "abs_lfc"], ascending=[True, False]
+    )
+    candidate_genes = ranked["gene_id"].astype(str).head(10).tolist()
+    candidate_pathways: list[str] = []
+    for direction in ("upregulated", "downregulated"):
+        section = enrichment.get(direction, {})
+        candidate_pathways.extend(
+            item.get("term_name", "") for item in (section.get("go") or [])[:5]
+            if item.get("term_name")
+        )
+        candidate_pathways.extend(
+            item.get("pathway_name", "")
+            for item in ((section.get("reactome") or {}).get("pathways") or [])[:5]
+            if item.get("pathway_name")
+        )
+
+    literature: list[dict[str, Any]] = []
+    literature_error = None
+    try:
+        literature = retrieve_relevant_abstracts(
+            candidate_genes, candidate_pathways, task.research_question, max_results=20
+        )
+    except Exception as exc:
+        literature_error = type(exc).__name__
+
+    literature_dir = task_dir / "literature"
+    literature_dir.mkdir(parents=True, exist_ok=True)
+    literature_data = {"records": literature, "error_type": literature_error}
+    _save_json(literature_dir / "literature_records.json", literature_data)
+    _add_result(task.id, "literature_records", literature_dir / "literature_records.json")
+
+    db = SessionLocal()
+    try:
+        existing = {
+            row.source_id for row in
+            db.query(EvidenceRecord).filter(EvidenceRecord.task_id == task.id).all()
+        }
+        for paper in literature:
+            pmid = paper.get("pmid")
+            if pmid and pmid not in existing:
+                db.add(EvidenceRecord(
+                    task_id=task.id,
+                    evidence_type="pubmed_abstract",
+                    source_id=pmid,
+                    source_url=paper.get("pubmed_url"),
+                    title=paper.get("title") or "",
+                    summary=paper.get("evidence_summary") or "",
+                    evidence_metadata={
+                        "doi": paper.get("doi"),
+                        "publication_year": paper.get("publication_year"),
+                        "authors": paper.get("authors", []),
+                        "abstract": paper.get("abstract", ""),
+                        "classification": "unassessed",
+                    },
+                ))
+        db.commit()
+    finally:
+        db.close()
+
+    summary = {
+        "literature_records": len(literature),
+        "literature_error_type": literature_error,
+        "candidate_genes": candidate_genes,
+        "candidate_pathways": candidate_pathways[:10],
+        "enrichment_error_count": len(enrichment.get("errors") or []),
+        "supporting_evidence": [],
+        "contradictory_evidence": [],
+        "unassessed_evidence": [paper.get("pmid") for paper in literature if paper.get("pmid")],
+    }
+    run_optional_react_agent(
+        task_id=task.id,
+        agent_name="BiologyEvidenceAgent",
+        tool_name="inspect_enrichment_and_literature",
+        instruction="Separate statistical enrichment from PubMed co-mention. Do not claim causality or validation without source evidence.",
+        context=summary,
+    )
+    record_event(task.id, "BiologyEvidenceAgent", "agent_completed",
+                 output_summary=summary,
+                 status="success" if literature_error is None else "partial")
+    record_event(task.id, "BiologyEvidenceAgent", "agent_handoff",
+                 output_summary={"next_agent": "ScientificReviewerAgent"})
+    return {"enrichment_summary": enrichment, "literature_summary": summary,
+            "current_agent": "BiologyEvidenceAgent", "current_stage": "scientific_review"}
+
+
+def _review_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
+    task = _get_task(state["task_id"])
+    record_event(task.id, "ScientificReviewerAgent", "agent_started")
+    result_path = _task_dir(task) / "differential_expression" / "deseq2_results.csv"
+    findings: list[str] = []
+    passed = True
+    if not result_path.is_file():
+        passed = False
+        findings.append("Differential-expression result file is missing.")
+    else:
+        results = pd.read_csv(result_path)
+        required = {"gene_id", "baseMean", "log2FoldChange", "pvalue", "padj"}
+        missing = sorted(required - set(results.columns))
+        if missing:
+            passed = False
+            findings.append(f"Required result columns are missing: {missing}.")
+        else:
+            if results["gene_id"].duplicated().any():
+                passed = False
+                findings.append("Duplicate gene identifiers were found.")
+            for column in ("pvalue", "padj"):
+                values = pd.to_numeric(results[column], errors="coerce").dropna()
+                if ((values < 0) | (values > 1)).any():
+                    passed = False
+                    findings.append(f"{column} contains values outside [0, 1].")
+            lfc = pd.to_numeric(results["log2FoldChange"], errors="coerce").dropna()
+            if not lfc.map(lambda value: pd.notna(value) and abs(value) != float("inf")).all():
+                passed = False
+                findings.append("Non-finite log2 fold-change values were found.")
+
+    if (state.get("analysis_summary") or {}).get("n_significant", 0) == 0:
+        findings.append("No genes met the configured thresholds; do not force a biological interpretation.")
+    for warning in (state.get("qc_report") or {}).get("warnings", []):
+        findings.append("QC limitation: " + warning)
+    if (state.get("enrichment_summary") or {}).get("errors"):
+        findings.append("One or more enrichment services failed or were disabled.")
+    if (state.get("literature_summary") or {}).get("literature_error_type"):
+        findings.append("PubMed retrieval failed; no literature support can be inferred.")
+    findings.append(
+        "PubMed records represent retrieved abstracts, not full-text review; each record remains unassessed."
+    )
+    review = {
+        "passed": passed,
+        "review_mode": "deterministic_result_audit",
+        "findings": findings,
+        "checked": [
+            "result_presence", "required_columns", "gene_id_uniqueness",
+            "p_value_ranges", "qc_warnings", "external_service_status",
+        ],
+    }
+    run_optional_react_agent(
+        task_id=task.id,
+        agent_name="ScientificReviewerAgent",
+        tool_name="inspect_scientific_audit",
+        instruction="Identify interpretation risks from this deterministic audit. You cannot override failed deterministic validation.",
+        context=review,
+    )
+    _update_task(task.id, review_result=review, current_stage="report_generation")
+    record_event(task.id, "ScientificReviewerAgent", "agent_completed",
+                 output_summary=review, status="success" if passed else "failed")
+    return {"review_result": review, "current_agent": "ScientificReviewerAgent"}
+
+
+def _report_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
+    task = _get_task(state["task_id"])
+    task_dir = _task_dir(task)
+    report_dir = task_dir / "reports"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    literature_path = task_dir / "literature" / "literature_records.json"
+    literature_data = (
+        json.loads(literature_path.read_text(encoding="utf-8"))
+        if literature_path.is_file() else {"records": []}
+    )
+    report_text = build_markdown_report(
+        task={"id": task.id, "project_id": task.project_id,
+              "research_question": task.research_question},
+        plan=state.get("research_plan", {}),
+        qc=state.get("qc_report", {}),
+        analysis=state.get("analysis_summary", {}),
+        enrichment=state.get("enrichment_summary", {}),
+        literature=literature_data.get("records", []),
+        review=state.get("review_result", {}),
+    )
+    report_path = report_dir / "research_report.md"
+    report_path.write_text(report_text, encoding="utf-8")
+    _add_result(task.id, "research_report", report_path, {"format": "markdown"})
+    relative = report_path.resolve().relative_to(get_settings().storage_path.resolve()).as_posix()
+    db = SessionLocal()
+    try:
+        report = db.query(Report).filter(Report.task_id == task.id).first()
+        if report:
+            report.report_path = relative
+        else:
+            db.add(Report(task_id=task.id, report_type="markdown", report_path=relative))
+        db.commit()
+    finally:
+        db.close()
+
+    status = "succeeded" if (state.get("review_result") or {}).get("passed") else "completed_with_review_issues"
+    _update_task(task.id, task_status=status, current_stage="completed", error_message=None)
+    record_event(task.id, "SupervisorAgent", "agent_completed",
+                 output_summary={"terminal_status": status, "report": "research_report.md"})
+    return {"report_path": str(report_path), "current_stage": "completed"}
+
+
+def _fastq_not_ready_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
+    task = _get_task(state["task_id"])
+    settings = get_settings()
+    status = "config_required" if not settings.galaxy_configured else "workflow_mapping_required"
+    _update_task(
+        task.id,
+        task_status=status,
+        current_stage="fastq_preflight",
+        error_message=(
+            "No FASTQ upload or remote job was started. Configure Galaxy and validate a "
+            "Bulk RNA-seq workflow, then complete the explicit remote data authorization step."
+        ),
+    )
+    record_event(task.id, "WorkflowExecutionAgent", "agent_completed",
+                 output_summary={"terminal_status": status,
+                                 "galaxy_configured": settings.galaxy_configured,
+                                 "remote_upload_performed": False},
+                 status="blocked")
+    return {"current_stage": "fastq_preflight"}
+
+
+def build_research_graph():
+    global _GRAPH, _CHECKPOINTER, _CHECKPOINT_CONNECTION
+    if _GRAPH is not None:
+        return _GRAPH
+
+    settings = get_settings()
+    settings.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    _CHECKPOINT_CONNECTION = sqlite3.connect(
+        str(settings.checkpoint_path), check_same_thread=False, timeout=30
+    )
+    _CHECKPOINTER = SqliteSaver(_CHECKPOINT_CONNECTION)
+    _CHECKPOINTER.setup()
+
+    builder = StateGraph(ResearchState)
+    for name, node in [
+        ("supervisor", _supervisor_node),
+        ("planner", _planner_node),
+        ("data_qc", _data_qc_node),
+        ("approval", _approval_node),
+        ("blocked", _blocked_node),
+        ("rejected", _rejected_node),
+        ("workflow_execution", _workflow_execution_node),
+        ("biology_evidence", _biology_node),
+        ("scientific_review", _review_node),
+        ("report", _report_node),
+        ("fastq_not_ready", _fastq_not_ready_node),
+    ]:
+        builder.add_node(name, node)
+
+    builder.add_edge(START, "supervisor")
+    builder.add_edge("supervisor", "planner")
+    builder.add_conditional_edges(
+        "planner",
+        lambda state: "fastq_not_ready"
+        if state.get("research_plan", {}).get("input_type") == "fastq"
+        else "data_qc",
+        {"data_qc": "data_qc", "fastq_not_ready": "fastq_not_ready"},
+    )
+    builder.add_edge("fastq_not_ready", END)
+    builder.add_conditional_edges(
+        "data_qc", _route_after_qc, {"approval": "approval", "blocked": "blocked"}
+    )
+    builder.add_edge("blocked", END)
+    builder.add_conditional_edges(
+        "approval",
+        _route_after_approval,
+        {"workflow_execution": "workflow_execution", "rejected": "rejected"},
+    )
+    builder.add_edge("rejected", END)
+    builder.add_edge("workflow_execution", "biology_evidence")
+    builder.add_edge("biology_evidence", "scientific_review")
+    builder.add_edge("scientific_review", "report")
+    builder.add_edge("report", END)
+
+    _GRAPH = builder.compile(checkpointer=_CHECKPOINTER)
+    return _GRAPH
