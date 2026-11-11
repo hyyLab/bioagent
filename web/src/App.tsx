@@ -727,7 +727,7 @@ function ResultsView({ task, results, resultTypes, resultType, setResultType, ta
 
 function formatCell(value: unknown) {
   if (value === null || value === undefined || value === "") return "—";
-  if (typeof value === "number") return Number.isFinite(value) ? value.toPrecision(5).replace(/\.?0+$/, "") : "—";
+  if (typeof value === "number") return Number.isFinite(value) ? Number(value.toPrecision(5)).toString() : "—";
   return String(value);
 }
 
