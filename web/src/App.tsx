@@ -67,7 +67,7 @@ function Icon({ name }: { name: string }) {
     external: "M14 3h7v7 M21 3l-9 9 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
     cancel: "M9 9l6 6 M15 9l-6 6 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0"
   };
-  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={paths[name] ?? paths.file} /></svg>;
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] ?? paths.file} /></svg>;
 }
 
 function App() {
