@@ -104,7 +104,7 @@ QC checks include:
 - Explicit control and treatment groups.
 - Biological replicate counts.
 - Optional batch column presence and design-matrix rank.
-- Low-total-count genes and zero-library warnings.
+- Low-total-count genes; zero-library samples are blocking errors for the current PyDESeq2 path.
 
 Samples are never automatically removed. Two or three samples per group trigger a limited-power warning; fewer than the configured minimum blocks the current workflow. A rank-deficient batch/condition design is blocked.
 
