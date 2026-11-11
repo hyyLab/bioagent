@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { FormEvent } from "react";
 import { api } from "./api";
 import type {
   AgentEvent, Dataset, EvidenceRecord, Project, ResearchTask, ResultRecord, TableResponse
@@ -190,7 +191,7 @@ function App() {
     [tasks, selectedProject?.id]
   );
 
-  async function handleCreateProject(event: React.FormEvent) {
+  async function handleCreateProject(event: FormEvent) {
     event.preventDefault();
     if (!projectName.trim()) return;
     setBusy(true);
@@ -233,7 +234,7 @@ function App() {
     }
   }
 
-  async function handleCreateTask(event: React.FormEvent) {
+  async function handleCreateTask(event: FormEvent) {
     event.preventDefault();
     if (!selectedProject || !researchQuestion.trim()) return;
     if (inputType === "count_matrix" && (!countsDatasetId || !metadataDatasetId)) {
