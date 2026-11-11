@@ -136,7 +136,7 @@ def inspect_count_matrix(
         blockers.append(
             "At least one count is outside the safe signed 64-bit integer range supported by this PyDESeq2 workflow."
         )
-    integer_like = bool(np.all(np.isclose(values, np.rint(values), atol=1e-8)))
+    integer_like = bool(np.all(values == np.rint(values)))
     if not integer_like:
         blockers.append(
             "The matrix contains non-integer values; continuous normalized expression values "
