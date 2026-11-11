@@ -43,7 +43,7 @@ The core rule is: **the LLM may help interpret and coordinate; deterministic sof
 | Biology & Evidence | Submit up/down gene sets to enrichment services and retrieve PubMed abstracts |
 | Scientific Reviewer | Audit result structure, p-value ranges, QC limitations, and evidence status |
 
-The agents are logical LangGraph nodes, not separately deployed microservices. When LLM credentials are configured, bounded LangChain create_agent ReAct loops are used for specialist read-only context inspection. Without LLM configuration, deterministic workflow nodes continue and record that the optional LLM assessment was skipped. Tool outputs are application observations, not simulated execution records.
+The agents are logical LangGraph nodes, not separately deployed microservices. When LLM credentials are configured, bounded LangChain create_agent ReAct loops are available to the Data/QC, Workflow Execution, and Biology/Evidence specialists. Their domain tools perform real count-matrix validation, PyDESeq2 execution, enrichment API calls, and PubMed retrieval; each tool returns an observation to the agent. The Supervisor, Planner, and Reviewer also receive bounded context-inspection tools while deterministic validation and graph routing remain authoritative. Without LLM configuration, the same deterministic services run through explicit fallback paths and the event log records that no model tool decision occurred. Tool outputs are application observations, not simulated execution records.
 
 ### Frontend
 
