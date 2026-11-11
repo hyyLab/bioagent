@@ -203,22 +203,82 @@ def _data_qc_node(state: ResearchState) -> dict[str, Any]:
     record_event(task.id, "DataQCAgent", "agent_started")
     config = AnalysisConfig.model_validate(task.analysis_config)
     counts_ds, metadata_ds = _load_datasets(task)
-    try:
-        report, _, _ = inspect_count_matrix(
-            resolve_storage_path(counts_ds.storage_path),
-            resolve_storage_path(metadata_ds.storage_path),
-            config,
-        )
-    except MatrixValidationError as exc:
-        report = {"passed": False, "blockers": [str(exc)], "warnings": []}
+    qc_cache: dict[str, Any] = {}
 
-    run_optional_react_agent(
-        task_id=task.id,
-        agent_name="DataQCAgent",
-        tool_name="inspect_data_quality_report",
-        instruction="Explain QC blockers versus warnings. Do not silently remove samples or override a blocking check.",
-        context=report,
-    )
+    def inspect_validated_matrix() -> str:
+        # Cached tool result makes repeated model calls read-only and idempotent.
+        if "report" not in qc_cache:
+            started = time.perf_counter()
+            record_event(
+                task.id, "DataQCAgent", "tool_call",
+                tool_name="inspect_count_matrix",
+                input_summary={"counts_dataset_id": counts_ds.id,
+                               "metadata_dataset_id": metadata_ds.id,
+                               "data_kind": config.counts_kind},
+            )
+            try:
+                report, _, _ = inspect_count_matrix(
+                    resolve_storage_path(counts_ds.storage_path),
+                    resolve_storage_path(metadata_ds.storage_path),
+                    config,
+                )
+            except MatrixValidationError as exc:
+                report = {"passed": False, "blockers": [str(exc)], "warnings": []}
+            qc_cache["report"] = report
+            record_event(
+                task.id, "DataQCAgent", "tool_result",
+                tool_name="inspect_count_matrix",
+                output_summary={"passed": report.get("passed"),
+                                "n_samples": report.get("n_samples"),
+                                "n_genes": report.get("n_genes"),
+                                "blockers": report.get("blockers", [])[:10],
+                                "warnings": report.get("warnings", [])[:10]},
+                status="success" if report.get("passed") else "blocked",
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+        return json.dumps(qc_cache["report"], ensure_ascii=False, default=str)
+
+    try:
+        from langchain_core.tools import StructuredTool
+
+        qc_tool = StructuredTool.from_function(
+            func=inspect_validated_matrix,
+            name="inspect_count_matrix",
+            description=(
+                "Read and deterministically validate the selected count matrix and sample "
+                "metadata. Checks data type/provenance declaration, sample matching, counts, "
+                "replicates, and design rank. This is read-only and never deletes or changes data."
+            ),
+        )
+        run_optional_react_agent(
+            task_id=task.id,
+            agent_name="DataQCAgent",
+            tool_name="inspect_data_quality_report",
+            instruction=(
+                "Use the inspect_count_matrix tool to inspect the real uploaded matrix and "
+                "metadata. After observing its result, explain whether the data are suitable "
+                "for the configured analysis. Do not bypass a blocker or suggest silently "
+                "dropping an outlier sample."
+            ),
+            context={
+                "input_type": task.input_type,
+                "organism": task.organism,
+                "counts_kind": config.counts_kind,
+                "control_group": config.control_group,
+                "treatment_group": config.treatment_group,
+            },
+            additional_tools=[qc_tool],
+        )
+    except Exception as exc:
+        record_event(
+            task.id, "DataQCAgent", "agent_failed",
+            output_summary={"optional_react_tool_error": type(exc).__name__},
+            status="fallback",
+        )
+
+    if "report" not in qc_cache:
+        inspect_validated_matrix()
+    report = qc_cache["report"]
     passed = bool(report.get("passed"))
     _update_task(
         task.id,
@@ -228,15 +288,13 @@ def _data_qc_node(state: ResearchState) -> dict[str, Any]:
         approval_status="pending" if passed else "not_granted",
     )
     record_event(
-        task.id, "DataQCAgent", "agent_completed", tool_name="inspect_count_matrix",
-        output_summary={"passed": passed, "n_samples": report.get("n_samples"),
-                        "n_genes": report.get("n_genes"),
+        task.id, "DataQCAgent", "agent_completed",
+        output_summary={"passed": passed,
                         "blocker_count": len(report.get("blockers", [])),
                         "warning_count": len(report.get("warnings", []))},
         status="success" if passed else "blocked",
     )
     return {"qc_report": report, "current_agent": "DataQCAgent"}
-
 
 def _route_after_qc(state: ResearchState) -> str:
     return "approval" if (state.get("qc_report") or {}).get("passed") else "blocked"
