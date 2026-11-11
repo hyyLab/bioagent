@@ -98,7 +98,7 @@ def load_counts_and_metadata(
         raise MatrixValidationError("Condition labels contain missing values.")
     metadata[config.condition_column] = condition_values.astype("string").str.strip()
     if metadata[config.condition_column].eq("").any():
-        raise MatrixValidationError("Condition labels contain empty values.")
+        raise MatrixValidationError("Condition labels contain missing or empty values.")
 
     if config.batch_column and config.batch_column in metadata.columns:
         metadata[config.batch_column] = (
