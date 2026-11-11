@@ -20,6 +20,7 @@ from bioresearch.schemas import AnalysisConfig
 from bioresearch.services.differential import run_pydeseq2
 from bioresearch.services.enrichment import run_enrichment_bundle
 from bioresearch.services.events import record_event
+from bioresearch.services.fastq import FastqValidationError, inspect_fastq_dataset
 from bioresearch.services.literature import retrieve_relevant_abstracts
 from bioresearch.services.qc import MatrixValidationError, inspect_count_matrix
 from bioresearch.services.report import build_markdown_report
@@ -84,6 +85,36 @@ def _load_datasets(task: ResearchTask) -> tuple[Dataset, Dataset]:
         db.expunge(counts)
         db.expunge(metadata)
         return counts, metadata
+    finally:
+        db.close()
+
+
+def _load_fastq_datasets(task: ResearchTask) -> tuple[list[Dataset], Dataset]:
+    if not task.fastq_dataset_ids or not task.metadata_dataset_id:
+        raise ValueError("FASTQ task is missing FASTQ files or sample metadata.")
+    db = SessionLocal()
+    try:
+        rows = db.execute(
+            select(Dataset).where(
+                Dataset.id.in_(task.fastq_dataset_ids),
+                Dataset.project_id == task.project_id,
+            )
+        ).scalars().all()
+        by_id = {row.id: row for row in rows}
+        if set(by_id) != set(task.fastq_dataset_ids):
+            raise ValueError("One or more FASTQ datasets no longer exist in this project.")
+        if any(row.role != "fastq" for row in rows):
+            raise ValueError("FASTQ task references a dataset that is not marked as FASTQ.")
+        metadata = db.get(Dataset, task.metadata_dataset_id)
+        if not metadata or metadata.project_id != task.project_id:
+            raise ValueError("FASTQ sample metadata dataset no longer exists in this project.")
+        if metadata.role != "sample_metadata":
+            raise ValueError("FASTQ metadata dataset is not marked as sample metadata.")
+        ordered = [by_id[dataset_id] for dataset_id in task.fastq_dataset_ids]
+        for row in ordered:
+            db.expunge(row)
+        db.expunge(metadata)
+        return ordered, metadata
     finally:
         db.close()
 
@@ -180,7 +211,11 @@ def _planner_node(state: ResearchState) -> dict[str, Any]:
         if config.get("raw_counts_provenance_confirmed") is not True:
             plan["missing_information"].append("raw_count_provenance_confirmation")
     else:
-        plan["missing_information"] = ["Galaxy workflow input mapping and explicit remote upload consent"]
+        plan["missing_information"] = [
+            "local FASTQ structure and sample-sheet preflight",
+            "Galaxy workflow input mapping",
+            "explicit remote upload authorization",
+        ]
 
     run_optional_react_agent(
         task_id=task.id,
@@ -336,7 +371,10 @@ def _approval_node(state: ResearchState) -> dict[str, Any]:
 
 
 def _route_after_approval(state: ResearchState) -> str:
-    return "workflow_execution" if state.get("approval_decision") is True else "rejected"
+    if state.get("approval_decision") is not True:
+        return "rejected"
+    task = _get_task(state["task_id"])
+    return "fastq_not_ready" if task.input_type == "fastq" else "workflow_execution"
 
 
 def _blocked_node(state: ResearchState) -> dict[str, Any]:
@@ -916,6 +954,128 @@ def _report_node(state: ResearchState) -> dict[str, Any]:
     return {"report_path": str(report_path), "current_stage": "completed"}
 
 
+def _fastq_qc_node(state: ResearchState) -> dict[str, Any]:
+    _ensure_active(state["task_id"])
+    task = _get_task(state["task_id"])
+    record_event(task.id, "DataQCAgent", "agent_started",
+                 input_summary={"input_type": "fastq", "file_count": len(task.fastq_dataset_ids)})
+    fastq_datasets, metadata_dataset = _load_fastq_datasets(task)
+    output_dir = _task_dir(task) / "fastq_preflight"
+    qc_cache: dict[str, Any] = {}
+
+    def validate_fastq_inputs() -> str:
+        _ensure_active(task.id)
+        if "report" not in qc_cache:
+            started = time.perf_counter()
+            record_event(
+                task.id, "DataQCAgent", "tool_call",
+                tool_name="inspect_fastq_dataset",
+                input_summary={
+                    "fastq_dataset_ids": [item.id for item in fastq_datasets],
+                    "metadata_dataset_id": metadata_dataset.id,
+                    "remote_upload_performed": False,
+                },
+            )
+            try:
+                report = inspect_fastq_dataset(
+                    [
+                        {
+                            "id": item.id,
+                            "path": str(resolve_storage_path(item.storage_path)),
+                        }
+                        for item in fastq_datasets
+                    ],
+                    resolve_storage_path(metadata_dataset.storage_path),
+                    output_dir,
+                )
+            except FastqValidationError as exc:
+                report = {"passed": False, "blockers": [str(exc)], "warnings": [],
+                          "input_type": "fastq", "remote_upload_performed": False}
+                output_dir.mkdir(parents=True, exist_ok=True)
+                _save_json(output_dir / "fastq_qc_report.json", report)
+                pd.DataFrame(
+                    columns=["sample_id", "condition", "layout", "fastq_r1", "fastq_r2", "read_count"]
+                ).to_csv(output_dir / "fastq_samplesheet.csv", index=False)
+            qc_cache["report"] = report
+            record_event(
+                task.id, "DataQCAgent", "tool_result",
+                tool_name="inspect_fastq_dataset",
+                output_summary={
+                    "passed": report.get("passed"),
+                    "n_files": report.get("n_files", len(fastq_datasets)),
+                    "n_samples": report.get("n_samples"),
+                    "layouts": report.get("layouts", []),
+                    "blockers": report.get("blockers", [])[:10],
+                    "remote_upload_performed": False,
+                },
+                status="success" if report.get("passed") else "blocked",
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+            _add_result(task.id, "fastq_qc_report", output_dir / "fastq_qc_report.json")
+            _add_result(task.id, "fastq_samplesheet", output_dir / "fastq_samplesheet.csv")
+        return json.dumps(qc_cache["report"], ensure_ascii=False, default=str)
+
+    try:
+        from langchain_core.tools import StructuredTool
+
+        fastq_tool = StructuredTool.from_function(
+            func=validate_fastq_inputs,
+            name="inspect_fastq_dataset",
+            description=(
+                "Stream and validate the uploaded local FASTQ files, R1/R2 pairs, lanes, "
+                "read counts, sequence/quality record structure, and exact sample metadata "
+                "matching. This tool is local and read-only; it never uploads raw reads."
+            ),
+        )
+        run_optional_react_agent(
+            task_id=task.id,
+            agent_name="DataQCAgent",
+            tool_name="inspect_fastq_preflight_context",
+            instruction=(
+                "Use inspect_fastq_dataset to validate the actual uploaded FASTQ files and "
+                "sample metadata. Explain any blocking issues and whether the dataset is ready "
+                "for a separate remote workflow approval. Do not claim that Galaxy was contacted "
+                "or that any FASTQ file was uploaded."
+            ),
+            context={
+                "organism": task.organism,
+                "file_count": len(fastq_datasets),
+                "remote_upload_authorized": False,
+            },
+            additional_tools=[fastq_tool],
+        )
+    except Exception as exc:
+        record_event(
+            task.id, "DataQCAgent", "agent_failed",
+            output_summary={"optional_react_tool_error": type(exc).__name__},
+            status="fallback",
+        )
+
+    if "report" not in qc_cache:
+        validate_fastq_inputs()
+    report = qc_cache["report"]
+    passed = bool(report.get("passed"))
+    _ensure_active(task.id)
+    _update_task(
+        task.id,
+        qc_report=report,
+        task_status="running" if passed else "blocked",
+        current_stage="human_approval" if passed else "qc_blocked",
+        approval_status="pending" if passed else "not_granted",
+    )
+    record_event(
+        task.id, "DataQCAgent", "agent_completed",
+        output_summary={
+            "passed": passed,
+            "n_samples": report.get("n_samples"),
+            "blocker_count": len(report.get("blockers", [])),
+        },
+        status="success" if passed else "blocked",
+    )
+    return {"qc_report": report, "current_agent": "DataQCAgent",
+            "current_stage": "human_approval" if passed else "qc_blocked"}
+
+
 def _fastq_not_ready_node(state: ResearchState) -> dict[str, Any]:
     _ensure_active(state["task_id"])
     task = _get_task(state["task_id"])
@@ -956,6 +1116,7 @@ def build_research_graph():
         ("supervisor", _supervisor_node),
         ("planner", _planner_node),
         ("data_qc", _data_qc_node),
+        ("fastq_qc", _fastq_qc_node),
         ("approval", _approval_node),
         ("blocked", _blocked_node),
         ("rejected", _rejected_node),
@@ -971,12 +1132,15 @@ def build_research_graph():
     builder.add_edge("supervisor", "planner")
     builder.add_conditional_edges(
         "planner",
-        lambda state: "fastq_not_ready"
+        lambda state: "fastq_qc"
         if state.get("research_plan", {}).get("input_type") == "fastq"
         else "data_qc",
-        {"data_qc": "data_qc", "fastq_not_ready": "fastq_not_ready"},
+        {"data_qc": "data_qc", "fastq_qc": "fastq_qc"},
     )
     builder.add_edge("fastq_not_ready", END)
+    builder.add_conditional_edges(
+        "fastq_qc", _route_after_qc, {"approval": "approval", "blocked": "blocked"}
+    )
     builder.add_conditional_edges(
         "data_qc", _route_after_qc, {"approval": "approval", "blocked": "blocked"}
     )
@@ -984,7 +1148,11 @@ def build_research_graph():
     builder.add_conditional_edges(
         "approval",
         _route_after_approval,
-        {"workflow_execution": "workflow_execution", "rejected": "rejected"},
+        {
+            "workflow_execution": "workflow_execution",
+            "fastq_not_ready": "fastq_not_ready",
+            "rejected": "rejected",
+        },
     )
     builder.add_edge("rejected", END)
     builder.add_edge("workflow_execution", "biology_evidence")
