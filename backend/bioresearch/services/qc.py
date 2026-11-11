@@ -124,6 +124,10 @@ def inspect_count_matrix(
         blockers.append("Raw-count provenance has not been explicitly confirmed by the user.")
 
     values = counts.to_numpy(dtype=float)
+    if values.size and np.max(values) >= float(np.iinfo(np.int64).max):
+        blockers.append(
+            "At least one count is outside the safe signed 64-bit integer range supported by this PyDESeq2 workflow."
+        )
     integer_like = bool(np.all(np.isclose(values, np.rint(values), atol=1e-8)))
     if not integer_like:
         blockers.append(
@@ -197,8 +201,9 @@ def inspect_count_matrix(
         blockers.append("No genes were found in the expression matrix.")
     library_sizes = counts.sum(axis=1)
     if (library_sizes <= 0).any():
-        warnings.append(
-            f"{int((library_sizes <= 0).sum())} sample(s) have zero total counts; review these samples."
+        blockers.append(
+            f"{int((library_sizes <= 0).sum())} sample(s) have zero total counts; "
+            "these libraries cannot be used for the current differential-expression model."
         )
 
     low_count_genes = int((counts.sum(axis=0) < config.min_count).sum())
