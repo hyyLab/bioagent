@@ -38,7 +38,7 @@ def test_langchain_call_limit_middleware_is_available():
     )
 
     model_limit = ModelCallLimitMiddleware(run_limit=6, exit_behavior="end")
-    tool_limit = ToolCallLimitMiddleware(run_limit=5, exit_behavior="end")
+    tool_limit = ToolCallLimitMiddleware(run_limit=5, exit_behavior="continue")
 
     assert model_limit is not None
     assert tool_limit is not None
