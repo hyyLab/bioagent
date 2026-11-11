@@ -356,23 +356,19 @@ python -m pytest backend/tests -q
 ~~~
 
 Current test coverage includes:
-- Count matrix schema and value validation.
-- Normalized expression and unconfirmed raw-count provenance blocking.
-- Matrix/metadata sample mismatch.
-- Duplicate gene IDs.
-- Batch/condition rank deficiency and selected-contrast QC scoping.
-- Leading-zero sample/gene ID preservation and metadata header normalization.
-- FASTQ parsing, gzip files, R1/R2 pairing, lane grouping, read-count matching, and sample metadata matching.
-- Both matrix orientations.
-- Storage path traversal.
-- Filename handling.
-- Report wording for PyDESeq2 and abstract-level literature.
+- Count Matrix schema/value validation, raw-count provenance, exact-integer checks, zero-library/overflow blocking, sample ID matching, and both matrix orientations.
+- Duplicate gene IDs, leading-zero IDs, normalized metadata headers, batch/condition rank checks, and QC scoped to the selected contrast.
+- FASTQ record parsing, gzip files, common R1/R2 names, lane grouping, R1/R2 count and first-header matching, and sample metadata matching.
+- Storage path traversal and upload filename handling.
+- API task creation, FASTQ metadata roles, explicit retry constraints, LangGraph interrupt/resume, and workflow graph compilation.
+- Synthetic PyDESeq2 directionality integration test and report evidence caveats.
 
-The initial implementation delivery has **not been executed in a Python/Node runtime or tested against a real Galaxy, LLM, NCBI, g:Profiler, or Reactome service**. Run the test commands in the target environment and retain actual command output before treating the build as verified. A true PyDESeq2 synthetic-data integration test, real model tool-calling test, frontend build, and end-to-end Count Matrix test still need to be added/run in the target environment.
+
+The repository includes a synthetic PyDESeq2 integration test, API/worker/graph tests, and a Windows CI workflow for Python compilation, backend tests, and the frontend production build. Treat a test as verified only when the corresponding current-commit CI run completes successfully. No live Galaxy, configured external LLM, NCBI, g:Profiler, or Reactome service execution has been performed by this implementation session.
 
 ## 13. Known limitations and next engineering steps
 
-1. Complete FASTQ validation: gzip/FASTQ record parsing, conservative R1/R2 pairing, samplesheet generation, sample metadata matching, and reference-resource checks.
+1. Extend FASTQ validation with optional reference-resource preflight, more filename conventions, and full per-record R1/R2 identifier comparison (the current implementation validates record counts and the first paired read identifier).
 2. Implement a separate human authorization screen for FASTQ transfer, persist consent target/time, then connect BioBlend upload, user-specified workflow input mapping, invocation, job polling, cancellation, result download, and remote-history cleanup to LangGraph.
 3. Add supported workflow JSON import/version tracking and a strict input/output mapper. Do not infer workflow input IDs from step order.
 4. Build a validated Salmon quant.sf import path only after tximport-equivalent compatibility is tested; current code blocks this input.
