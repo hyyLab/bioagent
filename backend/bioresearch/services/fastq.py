@@ -129,7 +129,7 @@ def _scan_fastq(path: Path) -> dict[str, Any]:
 
 def _filename_identity(file_name: str) -> tuple[str, str | None, str | None]:
     lower_name = file_name.lower()
-    stem = re.sub(r"\.(?:fastq|fq)(?:\.gz)?$", "", lower_name, flags=re.IGNORECASE)
+    stem = re.sub(r"\.(?:fastq|fq)(?:\.gz)?$", "", file_name, flags=re.IGNORECASE)
     match = _PAIR_NAME_RE.fullmatch(stem)
     if not match:
         return stem, None, None
@@ -367,5 +367,18 @@ def inspect_fastq_dataset(
     (output_dir / "fastq_qc_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    pd.DataFrame(manifest).to_csv(output_dir / "fastq_samplesheet.csv", index=False)
+    sample_sheet = pd.DataFrame(
+        [
+            {
+                "sample_id": item["sample_id"],
+                "condition": item["condition"],
+                "layout": item["layout"],
+                "fastq_r1": ";".join(item["r1_files"]),
+                "fastq_r2": ";".join(item["r2_files"]),
+                "read_count": item["read_count"],
+            }
+            for item in manifest
+        ]
+    )
+    sample_sheet.to_csv(output_dir / "fastq_samplesheet.csv", index=False)
     return report
