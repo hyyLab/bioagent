@@ -202,7 +202,7 @@ def test_counts_outside_int64_range_are_blocked(tmp_path):
 def test_batch_labels_are_trimmed_before_design_validation(tmp_path):
     count_path, metadata_path = _write_dataset(tmp_path)
     metadata = pd.read_csv(metadata_path)
-    metadata["batch"] = [" B1 ", "B1", " B2 ", "B2 "]
+    metadata["batch"] = [" B1 ", "B2", " B1 ", "B2 "]
     metadata.to_csv(metadata_path, index=False)
 
     report, _, aligned_metadata = inspect_count_matrix(
