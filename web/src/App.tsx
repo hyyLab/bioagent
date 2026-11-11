@@ -21,10 +21,10 @@ function formatDate(value?: string) {
 }
 
 function formatBytes(value: number) {
-  if (value < 1024) return \`\${value} B\`;
-  if (value < 1024 * 1024) return \`\${(value / 1024).toFixed(1)} KB\`;
-  if (value < 1024 * 1024 * 1024) return \`\${(value / 1024 / 1024).toFixed(1)} MB\`;
-  return \`\${(value / 1024 / 1024 / 1024).toFixed(2)} GB\`;
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
+  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
 function statusLabel(status: string) {
@@ -45,7 +45,7 @@ function StatusPill({ status }: { status: string }) {
     : status === "running" || status === "queued" || status === "resume_pending" ? "active"
       : status === "awaiting_approval" ? "warning"
         : status === "blocked" || status === "failed" || status === "rejected" ? "danger" : "neutral";
-  return <span className={\`status-pill \${tone}\`}>{statusLabel(status)}</span>;
+  return <span className={`status-pill ${tone}`}>{statusLabel(status)}</span>;
 }
 
 function Icon({ name }: { name: string }) {
@@ -182,7 +182,7 @@ function App() {
   const filteredProjects = useMemo(() => {
     const needle = searchTerm.trim().toLowerCase();
     return projects.filter((project) =>
-      !needle || \`\${project.name} \${project.description}\`.toLowerCase().includes(needle)
+      !needle || `${project.name} ${project.description}`.toLowerCase().includes(needle)
     );
   }, [projects, searchTerm]);
 
@@ -226,7 +226,7 @@ function App() {
       if (role === "counts_matrix" && uploaded[0]) setCountsDatasetId(uploaded[0].id);
       if (role === "sample_metadata" && uploaded[0]) setMetadataDatasetId(uploaded[0].id);
       if (role === "fastq") setFastqDatasetIds((previous) => [...previous, ...uploaded.map((item) => item.id)]);
-      setNotice({ kind: "success", text: \`Uploaded \${uploaded.length} file(s).\` });
+      setNotice({ kind: "success", text: `Uploaded ${uploaded.length} file(s).` });
     } catch (error) {
       setNotice({ kind: "error", text: (error as Error).message });
     } finally {
@@ -372,10 +372,10 @@ function App() {
           <span><strong>BioResearch</strong><small>Agent Workspace</small></span>
         </button>
         <div className="side-section-label">WORKSPACE</div>
-        <button className={\`nav-item \${view === "dashboard" ? "selected" : ""}\`} onClick={() => { setView("dashboard"); setSelectedTask(null); }}>
+        <button className={`nav-item ${view === "dashboard" ? "selected" : ""}`} onClick={() => { setView("dashboard"); setSelectedTask(null); }}>
           <Icon name="grid" /> Overview
         </button>
-        <button className={\`nav-item \${view === "workspace" ? "selected" : ""}\`} onClick={() => setView("workspace")} disabled={!selectedProject}>
+        <button className={`nav-item ${view === "workspace" ? "selected" : ""}`} onClick={() => setView("workspace")} disabled={!selectedProject}>
           <Icon name="flask" /> Research workspace
         </button>
         <div className="side-section-row">
@@ -384,7 +384,7 @@ function App() {
         </div>
         <div className="side-projects">
           {projects.slice(0, 8).map((project) => (
-            <button key={project.id} className={\`project-nav \${selectedProject?.id === project.id ? "active" : ""}\`} onClick={() => openProject(project)}>
+            <button key={project.id} className={`project-nav ${selectedProject?.id === project.id ? "active" : ""}`} onClick={() => openProject(project)}>
               <span className="project-dot" /> <span className="project-nav-name">{project.name}</span>
             </button>
           ))}
@@ -406,14 +406,14 @@ function App() {
             {view === "dashboard" ? <strong>Overview</strong> : <><span>Projects</span><span className="crumb-sep">/</span><strong>{selectedProject?.name ?? "Workspace"}</strong></>}
           </div>
           <div className="topbar-right">
-            <span className={\`integration-badge \${config.llm_configured ? "ready" : ""}\`}>LLM {config.llm_configured ? "connected" : "not configured"}</span>
-            <span className={\`integration-badge \${config.galaxy_configured ? "ready" : ""}\`}>Galaxy {config.galaxy_configured ? "configured" : "not configured"}</span>
+            <span className={`integration-badge ${config.llm_configured ? "ready" : ""}`}>LLM {config.llm_configured ? "connected" : "not configured"}</span>
+            <span className={`integration-badge ${config.galaxy_configured ? "ready" : ""}`}>Galaxy {config.galaxy_configured ? "configured" : "not configured"}</span>
             <div className="avatar">BR</div>
           </div>
         </header>
 
         {notice && (
-          <div className={\`notice \${notice.kind}\`} role="status">
+          <div className={`notice ${notice.kind}`} role="status">
             <span>{notice.text}</span>
             <button onClick={() => setNotice(null)} aria-label="Dismiss"><Icon name="close" /></button>
           </div>
@@ -684,13 +684,13 @@ function TaskOverview({ task, events, results, onApprove, onCancel, onRetry, bus
             <KeyValue label="Organism" value={String(plan.organism ?? "Not specified")} />
             <KeyValue label="Input type" value={String(plan.input_type ?? "—")} />
             <KeyValue label="Analysis engine" value={String(plan.analysis_engine ?? "—")} />
-            <KeyValue label="Comparison" value={\`\${(plan.comparison as any)?.treatment ?? "?"} vs \${(plan.comparison as any)?.control ?? "?"}\`} />
+            <KeyValue label="Comparison" value={`${(plan.comparison as any)?.treatment ?? "?"} vs ${(plan.comparison as any)?.control ?? "?"}`} />
             <KeyValue label="Method rationale" value={String(plan.method_selection_reason ?? "—")} />
           </div>}
           {Array.isArray(plan.missing_information) && plan.missing_information.length > 0 && <div className="warning-list"><strong>Missing information</strong>{plan.missing_information.map((item: string) => <span key={item}>• {item}</span>)}</div>}
         </section>
         <section className="panel">
-          <div className="panel-heading"><div><h3>Data quality report</h3><p className="muted">Deterministic QC checks</p></div>{qc.passed !== undefined && <span className={\`mini-badge \${qc.passed ? "good" : "bad"}\`}>{qc.passed ? "Passed" : "Blocked"}</span>}</div>
+          <div className="panel-heading"><div><h3>Data quality report</h3><p className="muted">Deterministic QC checks</p></div>{qc.passed !== undefined && <span className={`mini-badge ${qc.passed ? "good" : "bad"}`}>{qc.passed ? "Passed" : "Blocked"}</span>}</div>
           {qc.n_samples !== undefined ? <div className="qc-metrics"><div><strong>{qc.n_samples_selected ?? qc.n_samples}</strong><small>Samples in contrast</small></div><div><strong>{isFastq ? qc.n_files ?? 0 : qc.n_genes ?? 0}</strong><small>{isFastq ? "FASTQ files" : "Genes"}</small></div><div><strong>{Object.keys(qcGroups).length}</strong><small>Groups</small></div></div> : <p className="muted">QC report not available yet.</p>}
           {(qc.blockers ?? []).map((item: string) => <div className="qc-message error" key={item}>{item}</div>)}
           {(qc.warnings ?? []).map((item: string) => <div className="qc-message warning" key={item}>{item}</div>)}
@@ -704,7 +704,7 @@ function TaskOverview({ task, events, results, onApprove, onCancel, onRetry, bus
           {plots.length > 0 && <div className="plot-grid">{plots.map((plot) => <a key={plot.id} href={plot.download_url} target="_blank" rel="noreferrer"><span>{plot.result_type.replace("plot:", "").replaceAll("_", " ")}</span><img src={plot.download_url} alt={plot.result_type} /></a>)}</div>}
         </section>
       )}
-      {review.findings && <section className="panel"><div className="panel-heading"><div><h3>Scientific review</h3><p className="muted">Deterministic statistical/result audit</p></div><span className={\`mini-badge \${review.passed ? "good" : "bad"}\`}>{review.passed ? "Passed" : "Issues found"}</span></div>{review.findings.map((item: string) => <div className="review-line" key={item}>{item}</div>)}</section>}
+      {review.findings && <section className="panel"><div className="panel-heading"><div><h3>Scientific review</h3><p className="muted">Deterministic statistical/result audit</p></div><span className={`mini-badge ${review.passed ? "good" : "bad"}`}>{review.passed ? "Passed" : "Issues found"}</span></div>{review.findings.map((item: string) => <div className="review-line" key={item}>{item}</div>)}</section>}
       <section className="panel"><div className="panel-heading"><div><h3>Latest agent activity</h3><p className="muted">Last recorded events</p></div><span className="subtle-count">{events.length} events</span></div>{events.length === 0 ? <p className="muted">Waiting for the worker to emit events.</p> : <div className="event-mini-list">{events.slice(-5).reverse().map((event) => <div key={event.id}><span className="event-time">{formatDate(event.created_at)}</span><strong>{event.agent_name}</strong><span>{event.event_type.replaceAll("_", " ")}</span></div>)}</div>}</section>
     </div>
   );
@@ -722,9 +722,9 @@ function TraceView({ events }: { events: AgentEvent[] }) {
         <div className="timeline">
           {events.map((event, index) => (
             <div className="timeline-row" key={event.id}>
-              <div className="timeline-rail"><span className={\`timeline-dot \${event.status}\`}>{event.status === "success" ? <Icon name="check" /> : index + 1}</span>{index !== events.length - 1 && <i />}</div>
+              <div className="timeline-rail"><span className={`timeline-dot ${event.status}`}>{event.status === "success" ? <Icon name="check" /> : index + 1}</span>{index !== events.length - 1 && <i />}</div>
               <div className="timeline-content">
-                <div className="timeline-top"><strong>{event.agent_name}</strong><time>{formatDate(event.created_at)}</time><span className={\`event-status \${event.status}\`}>{event.status}</span></div>
+                <div className="timeline-top"><strong>{event.agent_name}</strong><time>{formatDate(event.created_at)}</time><span className={`event-status ${event.status}`}>{event.status}</span></div>
                 <div className="timeline-event">{event.event_type.replaceAll("_", " ")} {event.tool_name && <span>· Tool: <code>{event.tool_name}</code></span>}</div>
                 {Object.keys(event.input_summary ?? {}).length > 0 && <details><summary>Tool inputs / task context</summary><pre>{JSON.stringify(event.input_summary, null, 2)}</pre></details>}
                 {Object.keys(event.output_summary ?? {}).length > 0 && <details><summary>Observation / output summary</summary><pre>{JSON.stringify(event.output_summary, null, 2)}</pre></details>}
