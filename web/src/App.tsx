@@ -281,6 +281,8 @@ function App() {
       }
       const task = await api.createTask(body);
       setSelectedTask(task);
+      setResultType(inputType === "fastq" ? "fastq_samplesheet" : "differential_expression");
+      setTableOffset(0);
       setTab("overview");
       await refreshBase();
       setNotice({ kind: "success", text: "Research task submitted to the local worker." });
@@ -350,6 +352,8 @@ function App() {
     const project = projects.find((item) => item.id === task.project_id);
     if (project) setSelectedProject(project);
     setSelectedTask(task);
+    setResultType(task.input_type === "fastq" ? "fastq_samplesheet" : "differential_expression");
+    setTableOffset(0);
     setView("workspace");
     setTab("overview");
   }
@@ -747,7 +751,7 @@ function ResultsView({ task, results, resultTypes, resultType, setResultType, ta
         {resultTypes.length === 0 ? <EmptyState title="Results not available yet" body="Result tables and visualizations will appear after differential analysis completes." /> : (
           <>
             <div className="table-toolbar">
-              <label>Result table<select value={resultType} onChange={(event) => { setResultType(event.target.value); setOffset(0); }}>{resultTypes.filter((r) => r.result_type.endsWith("_genes") || ["differential_expression", "significant_genes", "upregulated_genes", "downregulated_genes", "normalized_counts", "tested_genes"].includes(r.result_type)).map((r) => <option key={r.id} value={r.result_type}>{r.result_type.replaceAll("_", " ")}</option>)}</select></label>
+              <label>Result table<select value={resultType} onChange={(event) => { setResultType(event.target.value); setOffset(0); }}>{resultTypes.filter((r) => r.result_type.endsWith("_genes") || ["differential_expression", "significant_genes", "upregulated_genes", "downregulated_genes", "normalized_counts", "tested_genes", "fastq_samplesheet"].includes(r.result_type)).map((r) => <option key={r.id} value={r.result_type}>{r.result_type.replaceAll("_", " ")}</option>)}</select></label>
               <span>{table?.total ?? "—"} rows</span>
             </div>
             {table ? <div className="table-scroll"><table><thead><tr>{table.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>{table.rows.map((row, index) => <tr key={index}>{table.columns.map((column) => <td key={column}>{formatCell(row[column])}</td>)}</tr>)}</tbody></table></div> : <p className="muted">Select an available CSV result to preview it.</p>}
