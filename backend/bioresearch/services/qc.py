@@ -32,6 +32,9 @@ def load_counts_and_metadata(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     raw = _read_table(counts_path)
     metadata = _read_table(metadata_path)
+    metadata.columns = [str(column).strip() for column in metadata.columns]
+    if len(set(metadata.columns)) != len(metadata.columns):
+        raise MatrixValidationError("Metadata contains duplicate column names after whitespace normalization.")
 
     identifiers = raw.iloc[:, 0].astype("string").str.strip()
     if identifiers.isna().any() or (identifiers == "").any():
