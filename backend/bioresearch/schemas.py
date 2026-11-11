@@ -120,6 +120,8 @@ class TaskCreate(BaseModel):
                 raise ValueError("FASTQ tasks require at least one uploaded FASTQ dataset.")
             if not self.metadata_dataset_id:
                 raise ValueError("FASTQ tasks require a sample metadata dataset.")
+            if len(set(self.fastq_dataset_ids)) != len(self.fastq_dataset_ids):
+                raise ValueError("FASTQ dataset IDs must be unique.")
         return self
 
 
