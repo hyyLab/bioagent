@@ -90,7 +90,10 @@ def load_counts_and_metadata(
             f"metadata-only samples: {extra_metadata[:8]}."
         )
     metadata = metadata.loc[counts.index].copy()
-    metadata[config.condition_column] = metadata[config.condition_column].astype(str).str.strip()
+    condition_values = metadata[config.condition_column]
+    if condition_values.isna().any():
+        raise MatrixValidationError("Condition labels contain missing values.")
+    metadata[config.condition_column] = condition_values.astype("string").str.strip()
     if metadata[config.condition_column].eq("").any():
         raise MatrixValidationError("Condition labels contain empty values.")
 
@@ -158,18 +161,23 @@ def inspect_count_matrix(
         if config.batch_column not in metadata.columns:
             blockers.append(f"Configured batch column '{config.batch_column}' is missing.")
         else:
-            design = pd.get_dummies(
-                selected[[config.condition_column, config.batch_column]].astype("category"),
-                drop_first=True,
-                dtype=float,
-            )
-            design.insert(0, "Intercept", 1.0)
-            rank = int(np.linalg.matrix_rank(design.to_numpy(dtype=float)))
-            if rank < design.shape[1]:
-                blockers.append(
-                    "The condition/batch design matrix is rank deficient. "
-                    "Condition and batch may be confounded; differential analysis is blocked."
+            batch_values = selected[config.batch_column]
+            if batch_values.isna().any() or batch_values.astype("string").str.strip().eq("").any():
+                blockers.append("Configured batch column contains missing or empty values.")
+                rank = 0
+            else:
+                design = pd.get_dummies(
+                    selected[[config.condition_column, config.batch_column]].astype("category"),
+                    drop_first=True,
+                    dtype=float,
                 )
+                design.insert(0, "Intercept", 1.0)
+                rank = int(np.linalg.matrix_rank(design.to_numpy(dtype=float)))
+                if rank < design.shape[1]:
+                    blockers.append(
+                        "The condition/batch design matrix is rank deficient. "
+                        "Condition and batch may be confounded; differential analysis is blocked."
+                    )
     else:
         design = pd.DataFrame(
             {
