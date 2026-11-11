@@ -210,3 +210,34 @@ def test_batch_labels_are_trimmed_before_design_validation(tmp_path):
     )
     assert report["passed"] is True
     assert set(aligned_metadata["batch"].astype(str)) == {"B1", "B2"}
+
+
+def test_leading_zero_sample_ids_are_preserved(tmp_path):
+    sample_ids = ["001", "002", "003", "004"]
+    counts = pd.DataFrame(
+        {
+            "gene_id": ["000123", "000456"],
+            "001": [100, 120],
+            "002": [110, 115],
+            "003": [250, 130],
+            "004": [270, 140],
+        }
+    )
+    metadata = pd.DataFrame(
+        {
+            "sample_id": sample_ids,
+            "condition": ["Control", "Control", "Treated", "Treated"],
+        }
+    )
+    count_path = tmp_path / "leading_zero_counts.csv"
+    metadata_path = tmp_path / "leading_zero_metadata.csv"
+    counts.to_csv(count_path, index=False)
+    metadata.to_csv(metadata_path, index=False)
+
+    report, matrix, _ = inspect_count_matrix(
+        count_path, metadata_path, _config()
+    )
+
+    assert report["passed"] is True
+    assert list(matrix.index) == sample_ids
+    assert list(matrix.columns) == ["000123", "000456"]
