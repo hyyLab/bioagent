@@ -290,6 +290,8 @@ def create_task(payload: TaskCreate, db: Session = Depends(get_db)):
     else:
         if any(by_id[item].role != "fastq" for item in payload.fastq_dataset_ids):
             raise HTTPException(status_code=422, detail="Every fastq_dataset_id must reference a FASTQ dataset.")
+        if by_id[payload.metadata_dataset_id].role != "sample_metadata":
+            raise HTTPException(status_code=422, detail="FASTQ metadata_dataset_id must reference sample_metadata.")
 
     task = ResearchTask(
         project_id=payload.project_id,
