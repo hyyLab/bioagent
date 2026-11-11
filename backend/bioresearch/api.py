@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import csv
-import io
 import json
 import platform
 import sys
@@ -421,6 +419,11 @@ def get_agent_summary(task_id: str, db: Session = Depends(get_db)):
     return list(latest.values())
 
 
+@router.get("/tasks/{task_id}/logs", response_model=list[EventOut])
+def get_task_logs(task_id: str, db: Session = Depends(get_db)):
+    return get_events(task_id, 1000, db)
+
+
 @router.get("/tasks/{task_id}/events/stream")
 async def stream_events(task_id: str):
     db = SessionLocal()
@@ -517,14 +520,16 @@ def get_result_table(
     if sort_by in frame.columns:
         frame = frame.sort_values(sort_by, ascending=not descending, na_position="last")
     total = len(frame)
-    page = frame.iloc[offset : offset + limit].where(frame.iloc[offset : offset + limit].notna(), None)
+    page = frame.iloc[offset : offset + limit].copy()
+    page = page.astype(object).where(pd.notna(page), None)
+    records = json.loads(page.to_json(orient="records", force_ascii=False))
     return {
         "result_type": result_type,
         "total": total,
         "offset": offset,
         "limit": limit,
         "columns": [str(column) for column in frame.columns],
-        "rows": page.to_dict(orient="records"),
+        "rows": records,
     }
 
 
