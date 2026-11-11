@@ -273,7 +273,14 @@ def _data_qc_node(state: ResearchState) -> dict[str, Any]:
                 status="success" if report.get("passed") else "blocked",
                 duration_ms=int((time.perf_counter() - started) * 1000),
             )
-        return json.dumps(qc_cache["report"], ensure_ascii=False, default=str)
+        report = qc_cache["report"]
+        # Do not pass sample identifiers or per-sample library-size mappings to an
+        # external model. Full QC data remain in the local task record and result files.
+        llm_observation = {
+            key: value for key, value in report.items()
+            if key not in {"sample_ids", "library_sizes"}
+        }
+        return json.dumps(llm_observation, ensure_ascii=False, default=str)
 
     try:
         from langchain_core.tools import StructuredTool
@@ -1013,7 +1020,18 @@ def _fastq_qc_node(state: ResearchState) -> dict[str, Any]:
             )
             _add_result(task.id, "fastq_qc_report", output_dir / "fastq_qc_report.json")
             _add_result(task.id, "fastq_samplesheet", output_dir / "fastq_samplesheet.csv")
-        return json.dumps(qc_cache["report"], ensure_ascii=False, default=str)
+        report = qc_cache["report"]
+        # Keep exact sample names, FASTQ filenames, and per-file records local.
+        llm_observation = {
+            key: report.get(key)
+            for key in (
+                "passed", "blockers", "warnings", "input_type", "n_files",
+                "n_samples", "n_metadata_samples", "condition_counts", "layouts",
+                "remote_upload_performed",
+            )
+            if key in report
+        }
+        return json.dumps(llm_observation, ensure_ascii=False, default=str)
 
     try:
         from langchain_core.tools import StructuredTool
