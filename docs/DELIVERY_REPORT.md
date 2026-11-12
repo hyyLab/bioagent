@@ -150,7 +150,7 @@ docs/
 | 12 类数据质量场景 | TPM/FPKM/Salmon/重复 ID/缺失/负值/非整数/空文件/损坏文件/重复不足/批次混杂/样本不匹配 均被正确识别 |
 | ReAct | 真实工具调用、Observation 进入下一轮、阻断后停止、白名单与轮数上限 |
 | Galaxy 适配器 | 真实连接（Galaxy 26.2）、2 个工作流导入、双端/单端工作流校验、输入清单核验、授权门禁、幂等、history 输出兜底（Mock）；**真实 FASTQ 上传与远程运行未验证** |
-| LLM 模型驱动端到端 | SiliconFlow `zai-org/GLM-5.3-Flash`：5 个 Agent 全部 `llm_tool_calling`，路径 B 完整闭环，400 基因 / 40 显著 / 14 条真实 PubMed 记录 / 3 种报告 / Reviewer `pass` |
+| LLM 模型驱动端到端 | ChatAnywhere `gpt-6-luna`：5 个 Agent 全部 `llm_tool_calling`、全程 0 工具失败、Reviewer `pass` 0 issues、28 个结果文件、8 条真实 PubMed 记录；SiliconFlow `zai-org/GLM-5.3-Flash`：完成、2 次工具失败后重试成功、14 条 PubMed 记录 |
 | 外部 API 实测 | `docs/EXTERNAL_API_VERIFICATION.md`：g:Profiler 返回 197 个真实 GO term、Reactome 10 条通路、PubMed ESearch 3 个真实 PMID、EFetch 3 条记录 |
 | Agent Evaluation | 10 个案例全部通过，见 `docs/AGENT_EVALUATION.md` |
 | Windows 兼容性 | 相对路径解析、防穿越、无 Linux 专用依赖、SQLite 原生可用 |
@@ -202,11 +202,11 @@ Reports: ['markdown', 'html', 'pdf']
 
 | 项 | 真实结果 |
 | --- | --- |
-| 端点 / 模型 | SiliconFlow `https://api.siliconflow.cn/v1`，`zai-org/GLM-5.3-Flash`（用户口述 "GLM-5.3-flash"；API 实际 ID 带 `zai-org/` 前缀）。密钥写入本地 `.env`，不入库 |
+| 端点 / 模型 | 当前：ChatAnywhere `https://api.chatanywhere.tech/v1` + `gpt-6-luna`（OpenAI 兼容）。此前测过 SiliconFlow `https://api.siliconflow.cn/v1` + `zai-org/GLM-5.3-Flash` 与 `XingChenAGI/Xing4.0-29B`。密钥写入本地 `.env`，不入库 |
 | 能力验证 | `ChatOpenAI.bind_tools` 返回真实 `tool_calls`；Planner ReAct 2 轮完成、参数全部合法、模型主动 finish |
-| 换模型对比 | `XingChenAGI/Xing4.0-29B`：3 轮、中间一次 Pydantic 参数校验失败、最终 `max_rounds_reached`；完整链路出现 `OpenAIConnectionError` 并停在 `needs_attention` |
+| 换模型对比 | `gpt-6-luna`（ChatAnywhere）：Planner 冒烟通过、完整路径 B 一次通过、全程 0 工具失败、Reviewer 0 issues，三者中表现最好。`zai-org/GLM-5.3-Flash`（SiliconFlow）：完成，2 次工具失败后模型自行重试成功。`XingChenAGI/Xing4.0-29B`：端点不稳定（Connection error / Request timed out），且统计失败后乱选不相关工具，停在 `needs_attention` |
 | 发现的问题 | 模型会编造事实参数（dataset ID 当 artifact 路径、把 `user_confirmed_raw_counts` 翻成 false、丢掉真实分组、虚构 `deg_up` 文件）、重复调用已成功工具、在 Evidence 阶段第一轮直接返回纯文本而不调任何工具 |
-| 修复 | `ground_tool_args()` 从真实 State/Observation 注入事实参数；`repeat_guard` / `finish_guard` 让确定性策略接管；`recover()` 不再自动 resume 人工确认中断点；`audit_report` 清除模型编造的报告路径；SDK 层 `max_retries=2` |
+| 修复 | `ground_tool_args()` 从真实 State/Observation 注入事实参数；`repeat_guard` / `finish_guard` 让确定性策略接管；单轮模型调用失败降级为规则决策并记录 `degraded_rounds`（全部降级时不再标记 model-driven）；`recover()` 不再自动 resume 人工确认中断点；QC blocked 只看最终结论；`audit_report` 清除模型编造的报告路径；SDK 层 `max_retries=2` |
 | 完整路径 B | `completed`：130 个事件、32 个结果文件、400 基因 / 40 显著、14 条真实 PubMed 记录、3 种报告、Reviewer `pass`、无执行错误 |
 | 事件标记 | 5 个 Agent 的 `agent_start.policy=llm_tool_calling`、`agent_completed.model_driven=true`；`grounded_corrections` 逐 Agent 记录，可在 Trace 中查看 |
 | 文献摘要 | `llm_summaries_used=true`：摘要由模型基于真实 PubMed 摘要生成（≤2 句，不声称全文或因果） |
@@ -234,7 +234,7 @@ Reports: ['markdown', 'html', 'pdf']
 
 - 开发沙盒为 Windows 原生 Python 3.12.3（Anaconda 附带的解释器，但项目只用标准 `venv`，未创建 Conda 环境）。
 - 网络对 PyPI / npm / GitHub API / PubMed / g:Profiler / Reactome 均可达（HTTP 200）。
-- LLM Key 与 Galaxy Key 均已写入本地 `.env`（git 忽略、不入库），NCBI_EMAIL 仍未设置（测试中使用占位邮箱；生产请按 NCBI 政策填写真实邮箱）。
+- LLM、Galaxy key 均已写入本地 `.env`（git 忽略、不入库），NCBI_EMAIL 仍未设置（测试中使用占位邮箱；生产请按 NCBI 政策填写真实邮箱）。
 - 单个 worker 线程串行执行任务；SQLite WAL 模式。
 - 合成测试数据固定随机种子，**只能用于程序验证，不能作为生物学结论**。
 

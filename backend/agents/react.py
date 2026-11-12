@@ -54,6 +54,7 @@ class ReActResult:
     final: dict[str, Any] = field(default_factory=dict)
     model_driven: bool = False
     grounded_corrections: int = 0
+    degraded_rounds: int = 0
     error: str = ""
     stop_reason: str = ""
 
@@ -608,6 +609,7 @@ class ReActRunner:
             "task": task or state.get("user_request", ""), "phase": phase,
             "context_fields": sorted(state.keys())[:30]})
         consecutive_failures = 0
+        degraded_rounds = 0
         stop_reason = "max_rounds"
         final: dict[str, Any] = {}
         ok = True
@@ -646,11 +648,28 @@ class ReActRunner:
                                                  "rationale": "Model ended the stage before required "
                                                               "tools ran; deterministic policy continues"})
             except Exception as exc:  # noqa: BLE001
-                logger.exception("ReAct policy failed")
-                rec.emit(agent.name, "decision", status="failed",
-                         output_summary={"error": f"{type(exc).__name__}: {exc}"})
-                ok, stop_reason, final = False, "policy_error", {"error": str(exc)}
-                break
+                # One failed model round (network error / timeout) must not
+                # kill the whole agent: degrade THIS round to the rule policy
+                # and continue. The degradation is recorded, never hidden --
+                # if every round degrades the agent is reported as NOT
+                # model-driven.
+                degraded_rounds += 1
+                logger.warning("Model round %s failed in %s (%s); degrading to rule policy",
+                               round_index + 1, agent.name, type(exc).__name__)
+                rec.emit(agent.name, "decision", tool_name="",
+                         output_summary={"action": "llm_error_fallback",
+                                         "error": f"{type(exc).__name__}: {exc}",
+                                         "rationale": "Model call failed this round; the deterministic "
+                                                      "policy selected the next real step"})
+                try:
+                    decision = DeterministicPolicy(state, phase, agent.name).decide(
+                        observations, round_index)
+                except Exception:  # noqa: BLE001
+                    logger.exception("ReAct policy failed")
+                    rec.emit(agent.name, "decision", status="failed",
+                             output_summary={"error": f"{type(exc).__name__}: {exc}"})
+                    ok, stop_reason, final = False, "policy_error", {"error": str(exc)}
+                    break
             if decision.finish:
                 final = {**final, **decision.final}
                 rec.emit(agent.name, "decision", output_summary={
@@ -694,13 +713,18 @@ class ReActRunner:
             stop_reason = "max_rounds_reached"
 
         n_corrections = sum(len(c.get("grounded_corrections", [])) for c in tool_calls)
+        # A fully degraded run (every model round failed) is not model-driven.
+        if degraded_rounds and degraded_rounds >= len(tool_calls):
+            model_driven = False
         rec.emit(agent.name, "agent_completed" if ok else "agent_failed",
                  status="success" if ok else "failed",
                  output_summary={"rounds": len(tool_calls), "stop_reason": stop_reason,
                                  "tools": [c["tool"] for c in tool_calls], "final": final,
                                  "model_driven": model_driven,
-                                 "grounded_corrections": n_corrections})
+                                 "grounded_corrections": n_corrections,
+                                 "degraded_rounds": degraded_rounds})
         return ReActResult(ok=ok, agent=agent.name, phase=phase, rounds=len(tool_calls),
                            tool_calls=tool_calls, observations=observations, final=final,
                            model_driven=model_driven, grounded_corrections=n_corrections,
+                           degraded_rounds=degraded_rounds,
                            stop_reason=stop_reason, error=final.get("error", ""))

@@ -241,8 +241,12 @@ def planner_node(state: ResearchState) -> dict[str, Any]:
 def data_qc_node(state: ResearchState) -> dict[str, Any]:
     u = _run_agent(state, DATA_QC, "qc", "data_inspection")
     qc = u.get("qc_report", {}) or {}
-    blocked = qc.get("status") == "blocked" or any(
-        o.get("status") == "blocked" for o in _last_observations(u))
+    last_obs = _last_observations(u)
+    # Only the FINAL verdict counts: an earlier observation may have been
+    # blocked and then fixed by the agent's own retry -- that is recovery,
+    # not a reason to interrupt the user.
+    blocked = qc.get("status") == "blocked" or (
+        bool(last_obs) and last_obs[-1].get("status") == "blocked")
     u["need_more_information"] = bool(blocked)
     if blocked:
         u["clarification_questions"] = [
@@ -497,9 +501,15 @@ class GraphRuntime:
     def start(self, task_id: str, state: ResearchState) -> dict[str, Any]:
         return self.graph.invoke(state, self.config(task_id))
 
-    def resume(self, task_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+    def resume(self, task_id: str, updates: dict[str, Any],
+               as_node: str = "") -> dict[str, Any]:
         cfg = self.config(task_id)
-        self.graph.update_state(cfg, updates)
+        if updates:
+            # as_node matters: without it LangGraph treats the update as the
+            # output of the last executed node and RE-ROUTES from there, which
+            # at the await_user_input interrupt would skip the data re-check
+            # and fall through to plan approval.
+            self.graph.update_state(cfg, updates, as_node=as_node or None)
         return self.graph.invoke(None, cfg)
 
     def snapshot(self, task_id: str) -> Any:

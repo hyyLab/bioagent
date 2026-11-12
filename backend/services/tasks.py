@@ -129,7 +129,12 @@ def execute_start(task_id: str) -> None:
 def execute_resume(task_id: str, updates: dict[str, Any]) -> None:
     runtime = get_runtime()
     try:
-        final = runtime.resume(task_id, updates)
+        # User answers must land as the output of the interrupted
+        # await_user_input node so the graph re-runs data QC with the new
+        # declarations. Plan approval keeps its existing resume semantics.
+        pending = getattr(runtime.snapshot(task_id), "next", ()) or ()
+        as_node = "await_user_input" if "await_user_input" in pending else ""
+        final = runtime.resume(task_id, updates, as_node=as_node)
         status = _status_from_checkpoint(task_id, final or {})
         _set_status(task_id, status, (final or {}).get("current_stage", "completed"))
     except GraphCancelled:
