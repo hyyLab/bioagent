@@ -178,13 +178,15 @@ START → supervisor → planner ──(信息不足?)──> await_user_input �
 
 ## 8. FASTQ 工作流（Galaxy）
 
-`backend/tools/galaxy.py` 使用 BioBlend `GalaxyInstance`，配置项 `GALAXY_URL / GALAXY_API_KEY / GALAXY_WORKFLOW_ID / GALAXY_WORKFLOW_VERSION`。
+`backend/tools/galaxy.py` 使用 BioBlend `GalaxyInstance`，配置项 `GALAXY_URL / GALAXY_API_KEY / GALAXY_WORKFLOW_ID / GALAXY_SINGLE_END_WORKFLOW_ID / GALAXY_WORKFLOW_VERSION`。
 
 实现：`check_galaxy_connection`、`get_galaxy_workflows`、`validate_galaxy_workflow`（检查输入/输出/工具版本）、`build_fastq_samplesheet`、`create_galaxy_history`、`upload_fastq_files`、`invoke_rnaseq_workflow`、`get_galaxy_job_status`、`get_galaxy_workflow_status`、`collect_galaxy_outputs`、`download_galaxy_results`、`cancel_galaxy_workflow`、`cleanup_galaxy_history`。
 
 - 支持 FASTQ / FASTQ.GZ、单端/双端、人类/小鼠、用户提供或工作流内置参考资源；上游流程要求 FastQC、可选 fastp、STAR/HISAT2 或等效定量、gene-level quantification、MultiQC（由所配置的 Galaxy 工作流提供）。
 - 不假设任何服务器已安装指定工作流；可列出工作流、按定义匹配输入、按 ID 配置、记录工作流/工具版本。UseGalaxy.eu 仅作为示例地址，**未硬编码**。
-- 下游统计优先要求 gene-level raw count matrix；若输出 Salmon `quant.sf`/TPM，明确识别并拒绝，不自动转换。
+- `invoke_rnaseq_workflow` 按真实 samplesheet 的 `layout` 选择单端/双端工作流，并在提交前用 `show_workflow` 的 inputs 定义核验参数。缺少 FASTQ collection、参考基因组或 GTF 时返回 `CONFIG_REQUIRED` 并列出完整清单，**不会提交不完整的远程作业**，也不会编造参考资源。
+- 部分公开工作流不声明 `workflow_outputs`；此时 `collect_galaxy_outputs` 从真实 invocation history 内容收集输出。
+- 下游统计优先要求 gene-level raw count matrix；若输出 Salmon `quant.sf` / TPM / FPKM，明确识别并拒绝，不自动转换。
 - 记录 `remote_history_id / invocation_id / dataset_id / workflow version`；提交使用幂等键，重复调用会查询已有 invocation 而不是再次提交。
 - **远程数据授权**：未经 `authorize-upload` 记录明确同意，绝不上传原始 FASTQ；记录授权时间与目标服务器；API Key 不写入日志或数据库；支持取消与 purge 远程 History；敏感数据建议使用自建 Galaxy 实例。
 - **未配置 Galaxy 时**：允许 FASTQ 检查与 samplesheet 生成，状态为 `CONFIG_REQUIRED`，**绝不用模拟执行记录冒充真实分析**。
@@ -370,7 +372,7 @@ CHECKPOINT_DB=./storage/checkpoints.db
 STORAGE_ROOT=./storage
 MAX_UPLOAD_SIZE_MB=2048
 LLM_PROVIDER / LLM_BASE_URL / LLM_API_KEY / LLM_MODEL
-GALAXY_URL / GALAXY_API_KEY / GALAXY_WORKFLOW_ID / GALAXY_WORKFLOW_VERSION
+GALAXY_URL / GALAXY_API_KEY / GALAXY_WORKFLOW_ID / GALAXY_SINGLE_END_WORKFLOW_ID / GALAXY_WORKFLOW_VERSION
 NCBI_EMAIL / NCBI_API_KEY
 PADJ_THRESHOLD=0.05  LOG2FC_THRESHOLD=1.0  MIN_SAMPLES_PER_GROUP=2
 ```
@@ -411,7 +413,7 @@ cd F:\bioagent
 | --- | --- |
 | 本地 Count Matrix → PyDESeq2 → 图表 → 富集 → PubMed → Reviewer → 报告 | 已实现并实际运行验证 |
 | LLM 真实 model tool calling | 适配器已实现并核对 langchain-openai 1.x API；**当前环境无 LLM Key，真实模型集成测试未验证**。未配置时明确使用确定性策略 |
-| Galaxy 真实 FASTQ 上游运行 | 适配器 + BioBlend 实现、Mock API 测试通过；**未配置 Galaxy URL/Key，真实远程执行与结果获取未验证**。状态为 `CONFIG_REQUIRED`，不会模拟 |
+| Galaxy 真实 FASTQ 上游运行 | 仓库不含凭据，clone 后默认 `CONFIG_REQUIRED`。本机已配置 `https://usegalaxy.org` 并验证连接（Galaxy 26.2）、导入双端/单端 v1.8 工作流、校验输入与工具版本；**真实 FASTQ 上传与远程执行仍未进行**，需用户上传数据、提供参考基因组/GTF 并单独授权。未用模拟记录冒充 |
 | Salmon → tximport 等价转换 | **明确不支持**，未经验证不自动转换 |
 | g:Profiler / Reactome / PubMed | 真实 API 调用已实现；网络不可用时如实降级，测试标记 `network` |
 | SQLite FTS5 | 词法 BM25 检索，非语义向量检索；不要求 Chroma/Qdrant |

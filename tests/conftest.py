@@ -22,6 +22,8 @@ os.environ["LLM_BASE_URL"] = ""
 os.environ["GALAXY_URL"] = ""
 os.environ["GALAXY_API_KEY"] = ""
 os.environ["GALAXY_WORKFLOW_ID"] = ""
+os.environ["GALAXY_SINGLE_END_WORKFLOW_ID"] = ""
+os.environ["GALAXY_WORKFLOW_VERSION"] = ""
 
 import pytest  # noqa: E402
 

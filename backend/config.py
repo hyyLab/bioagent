@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     galaxy_url: str = ""
     galaxy_api_key: str = ""
     galaxy_workflow_id: str = ""
+    galaxy_single_end_workflow_id: str = ""
     galaxy_workflow_version: str = ""
     galaxy_poll_interval_seconds: int = 15
     galaxy_timeout_seconds: int = 3600
@@ -113,6 +114,8 @@ class Settings(BaseSettings):
             "galaxy_configured": self.galaxy_configured,
             "galaxy_url": self.galaxy_url or None,
             "galaxy_workflow_id": self.galaxy_workflow_id or None,
+            "galaxy_single_end_workflow_id": self.galaxy_single_end_workflow_id or None,
+            "galaxy_workflow_version": self.galaxy_workflow_version or None,
             "ncbi_email_configured": bool(self.ncbi_email),
             "ncbi_api_key_configured": bool(self.ncbi_api_key),
             "padj_threshold": self.padj_threshold,

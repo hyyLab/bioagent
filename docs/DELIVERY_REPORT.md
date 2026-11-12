@@ -149,7 +149,7 @@ docs/
 | 7 类图表 | PNG 与配套数据 CSV 均真实生成 |
 | 12 类数据质量场景 | TPM/FPKM/Salmon/重复 ID/缺失/负值/非整数/空文件/损坏文件/重复不足/批次混杂/样本不匹配 均被正确识别 |
 | ReAct | 真实工具调用、Observation 进入下一轮、阻断后停止、白名单与轮数上限 |
-| Galaxy 适配器 | 未配置 CONFIG_REQUIRED、授权门禁、samplesheet、Mock 调用序列；**真实远程运行未验证** |
+| Galaxy 适配器 | 真实连接（Galaxy 26.2）、2 个工作流导入、双端/单端工作流校验、输入清单核验、授权门禁、幂等、history 输出兜底（Mock）；**真实 FASTQ 上传与远程运行未验证** |
 | 外部 API 实测 | `docs/EXTERNAL_API_VERIFICATION.md`：g:Profiler 返回 197 个真实 GO term、Reactome 10 条通路、PubMed ESearch 3 个真实 PMID、EFetch 3 条记录 |
 | Agent Evaluation | 10 个案例全部通过，见 `docs/AGENT_EVALUATION.md` |
 | Windows 兼容性 | 相对路径解析、防穿越、无 Linux 专用依赖、SQLite 原生可用 |
@@ -184,6 +184,19 @@ Reports: ['markdown', 'html', 'pdf']
 
 路径 A（FASTQ → Galaxy → counts → PyDESeq2 → …）在代码与 Mock 适配器层面完成，但**未做真实远程执行**（见第 10 节）。
 
+### Galaxy 配置与实测记录（2026-11-12）
+
+| 项 | 值 / 真实结果 |
+| --- | --- |
+| 服务 | `https://usegalaxy.org`，Galaxy **26.2**，账号 `hyy_dc`（`usegalaxy.eu` 用同一 key 返回 401） |
+| 连接 | `check_galaxy_connection` → `success`；BioBlend `get_config` / `whoami` 均成功 |
+| 工作流 | 从公开工作流导入 2 个到账号：`3927b0da8b936567`（Paired-End v1.8，主）、`800e4b46ce62a9ad`（Single-End v1.8） |
+| 上游工具 | fastp 1.4.0+galaxy0、RNA STAR 2.7.11b+galaxy1、featureCounts 2.1.1+galaxy1、MultiQC 1.35+galaxy5，共 30 步 |
+| 校验 | `validate_galaxy_workflow` 双端/单端均 `success`；记录 workflow version=1、inputs 与 tool_versions。工作流未声明 `workflow_outputs`，已实现从 invocation history 内容兜底收集 |
+| 输入核验 | `invoke_rnaseq_workflow` 在无 inputs 时返回 `CONFIG_REQUIRED`，列出 10 个真实缺失输入（FASTQ collection、adapter、参考基因组、GTF、strandedness 等），**未提交任何远程作业** |
+| 配置存放 | 本地 `.env`（git 忽略），仓库不含凭据 |
+| 未执行 | 原始 FASTQ 上传、invocation 提交、状态轮询、结果下载、取消与清理；需要真实数据、参考资源以及用户在界面上的单独授权 |
+
 ---
 
 ## 10. 尚未配置或尚未验证的功能
@@ -191,7 +204,7 @@ Reports: ['markdown', 'html', 'pdf']
 | 项 | 状态 |
 | --- | --- |
 | LLM 真实 model tool calling | 适配器已按 langchain-openai 1.7.4 实现并核对 `bind_tools`；**当前无 LLM_API_KEY / LLM_BASE_URL，真实模型集成测试未验证**。默认确定性策略明确标记 `model_driven=False` |
-| Galaxy 真实 FASTQ 上游 | 未配置 `GALAXY_URL / GALAXY_API_KEY / GALAXY_WORKFLOW_ID`；适配器与 Mock API 测试通过，**真实上传/提交/状态/结果获取/取消/清理未在真实服务器验证**，状态 `CONFIG_REQUIRED` |
+| Galaxy 真实 FASTQ 上游 | 连接、工作流列表、工作流定义校验已在真实 `usegalaxy.org` 验证；**真实上传 / invocation 提交 / 状态轮询 / 结果下载 / 取消 / 清理仍未执行**（无真实 FASTQ 数据、无上传授权、缺参考基因组/GTF）。这些步骤不会用 Mock 结果冒充 |
 | Salmon → tximport 等价转换 | 明确不支持并拒绝自动转换 |
 | 文献证据 stance | 关键词启发式，非专家判定；只读取摘要，不声称全文 |
 | Reactome 数据库版本 | 本次真实响应中 `reactomeVersion` 字段为空，工具会如实记录空值；其它元数据（analysis token、pathway pValue/fdr）正常 |
@@ -206,7 +219,7 @@ Reports: ['markdown', 'html', 'pdf']
 
 - 开发沙盒为 Windows 原生 Python 3.12.3（Anaconda 附带的解释器，但项目只用标准 `venv`，未创建 Conda 环境）。
 - 网络对 PyPI / npm / GitHub API / PubMed / g:Profiler / Reactome 均可达（HTTP 200）。
-- 无 LLM Key、无 Galaxy Key、未设置 NCBI_EMAIL（测试中使用占位邮箱；生产请按 NCBI 政策填写真实邮箱）。
+- 无 LLM Key；Galaxy Key 已写入本地 `.env`（git 忽略、不入库），NCBI_EMAIL 仍未设置（测试中使用占位邮箱；生产请按 NCBI 政策填写真实邮箱）。
 - 单个 worker 线程串行执行任务；SQLite WAL 模式。
 - 合成测试数据固定随机种子，**只能用于程序验证，不能作为生物学结论**。
 
@@ -217,7 +230,7 @@ Reports: ['markdown', 'html', 'pdf']
 1. 安装 Python 3.12+ 与 Node.js LTS；`python -m venv .venv` + `pip install -r requirements.txt` + `npm install`。
 2. 复制整个项目目录到目标盘；配置 `.env`（`STORAGE_ROOT`、`DATABASE_URL`、`CHECKPOINT_DB` 可以是绝对路径，相对路径按项目根解析）。
 3. 复制 `storage/app.db` 与 `storage/checkpoints.db`（先停服务/WAL checkpoint）；库内只存相对路径，换盘无需改记录。
-4. 配置 `LLM_BASE_URL / LLM_API_KEY / LLM_MODEL`（可选）；`GALAXY_URL / GALAXY_API_KEY / GALAXY_WORKFLOW_ID`（可选）；`NCBI_EMAIL / NCBI_API_KEY`（建议）。
+4. 配置 `LLM_BASE_URL / LLM_API_KEY / LLM_MODEL`（可选）；`GALAXY_URL / GALAXY_API_KEY / GALAXY_WORKFLOW_ID / GALAXY_SINGLE_END_WORKFLOW_ID`（可选，工作流需先导入账号）；`NCBI_EMAIL / NCBI_API_KEY`（建议）。
 5. 检查：`GET /api/config`、`GET /api/health`、`python -c "import pydeseq2;print(pydeseq2.__version__)"`、`python scripts/verify_external_apis.py`、Galaxy `check_galaxy_connection` 工具。
 6. 全部核心逻辑使用 `pathlib`、相对存储路径、`shell=False` 的外部程序调用约定；不需要 WSL2 / Docker Desktop / Linux VM / Conda。
 

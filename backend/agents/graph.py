@@ -61,6 +61,7 @@ ARTIFACT_MAP = {
     "check_experimental_design": "design_artifact",
     "validate_fastq_pairing": "pairing_artifact",
     "validate_samplesheet": "samplesheet_artifact",
+    "build_fastq_samplesheet": "samplesheet_artifact",
     "inspect_fastq": "fastq_inspection_artifact",
     "generate_qc_report": "qc_artifact",
     "run_pydeseq2": "analysis_metadata_artifact",

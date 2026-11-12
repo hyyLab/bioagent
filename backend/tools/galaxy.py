@@ -115,7 +115,8 @@ def build_fastq_samplesheet(args: BuildFastqSamplesheetArgs, ctx: ToolContext) -
         w.writeheader()
         w.writerows(rows)
     ctx.register_result("samplesheet", out, {"n_samples": len(rows)})
-    return {"ok": True, "status": "success", "samplesheet": ctx.storage.relative(out),
+    rel = ctx.storage.relative(out)
+    return {"ok": True, "status": "success", "samplesheet": rel, "artifact": rel,
             "n_samples": len(rows), "rows": rows}
 
 
@@ -159,6 +160,16 @@ def get_galaxy_workflows(_: NoArgs, ctx: ToolContext) -> dict[str, Any]:
 
 class ValidateGalaxyWorkflowArgs(BaseModel):
     workflow_id: str = ""
+    layout: str = ""
+
+
+def _resolve_workflow_id(ctx: ToolContext, explicit: str, layout: str) -> str:
+    """Pick the configured workflow by layout; never hard-code a server workflow ID."""
+    if explicit:
+        return explicit
+    if str(layout).strip().lower() in {"single", "single-end", "single_end", "se"}:
+        return ctx.settings.galaxy_single_end_workflow_id or ctx.settings.galaxy_workflow_id
+    return ctx.settings.galaxy_workflow_id
 
 
 @registry.register(
@@ -169,14 +180,15 @@ class ValidateGalaxyWorkflowArgs(BaseModel):
 def validate_galaxy_workflow(args: ValidateGalaxyWorkflowArgs, ctx: ToolContext) -> dict[str, Any]:
     if not _configured(ctx):
         return _not_configured("validate_galaxy_workflow")
-    wf_id = args.workflow_id or ctx.settings.galaxy_workflow_id
+    wf_id = _resolve_workflow_id(ctx, args.workflow_id, args.layout)
     if not wf_id:
         return {"ok": False, "status": "CONFIG_REQUIRED",
                 "message": "GALAXY_WORKFLOW_ID is not set; choose one from get_galaxy_workflows"}
     try:
         wf = _gi(ctx).workflows.show_workflow(wf_id)
-        inputs = {k: {"label": v.get("label", ""), "uuid": v.get("uuid", "")}
-                  for k, v in (wf.get("inputs") or {}).items()}
+        inputs = {k: {"label": v.get("label", ""), "uuid": v.get("uuid", ""),
+                      "has_default": bool(v.get("value"))}
+                  for k, v in (wf.get("inputs") or {}).items() if isinstance(v, dict)}
         steps = wf.get("steps", {})
         tool_versions = sorted({str(s.get("tool_version")) for s in steps.values()
                                 if isinstance(s, dict) and s.get("tool_version")})
@@ -186,9 +198,17 @@ def validate_galaxy_workflow(args: ValidateGalaxyWorkflowArgs, ctx: ToolContext)
         payload = {"ok": True, "status": "success", "workflow_id": wf_id,
                    "workflow_name": wf.get("name", ""), "inputs": inputs,
                    "outputs": outputs, "n_steps": len(steps), "tool_versions": tool_versions,
-                   "configured_workflow_version": ctx.settings.galaxy_workflow_version}
-        _update_run(ctx, workflow_id=wf_id, output_manifest={"workflow_name": wf.get("name", ""),
-                                                             "tool_versions": tool_versions})
+                   "workflow_version": wf.get("version"),
+                   "configured_workflow_version": ctx.settings.galaxy_workflow_version,
+                   "layout": args.layout or "paired",
+                   "outputs_declared": bool(outputs),
+                   "outputs_note": "" if outputs else
+                       "This workflow declares no workflow_outputs; outputs will be collected "
+                       "from the invocation history after completion."}
+        _update_run(ctx, workflow_id=wf_id,
+                    output_manifest={"workflow_name": wf.get("name", ""),
+                                     "tool_versions": tool_versions,
+                                     "workflow_version": wf.get("version")})
     except Exception as exc:  # noqa: BLE001
         payload = {"ok": False, "status": "failed", "workflow_id": wf_id,
                    "error": f"{type(exc).__name__}: {exc}"}
@@ -270,12 +290,31 @@ class InvokeRnaseqWorkflowArgs(BaseModel):
     inputs: dict[str, Any] = Field(default_factory=dict)
     params: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: str = ""
+    layout: str = ""
+    samplesheet_artifact: str = ""
+
+
+def _layout_from_samplesheet(ctx: ToolContext, rel: str) -> str:
+    """Read the verified FASTQ layout from the real samplesheet instead of guessing."""
+    if not rel:
+        return ""
+    try:
+        with ctx.storage.absolute(rel).open("r", encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        layouts = {str(r.get("layout", "")).strip().lower() for r in rows if r.get("layout")}
+        if layouts == {"single"}:
+            return "single"
+        if "paired" in layouts:
+            return "paired"
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
 
 
 @registry.register(
     "invoke_rnaseq_workflow",
-    "Submit the configured RNA-seq workflow to Galaxy. Rejects duplicate submissions: "
-    "if an invocation_id already exists it returns that run's status instead.",
+    "Submit the configured RNA-seq workflow to Galaxy. Matches inputs against the "
+    "workflow definition, refuses incomplete submissions, and rejects duplicates.",
     InvokeRnaseqWorkflowArgs, [WORKFLOW])
 def invoke_rnaseq_workflow(args: InvokeRnaseqWorkflowArgs, ctx: ToolContext) -> dict[str, Any]:
     if not _configured(ctx):
@@ -285,13 +324,45 @@ def invoke_rnaseq_workflow(args: InvokeRnaseqWorkflowArgs, ctx: ToolContext) -> 
         return {"ok": True, "status": "already_submitted", "duplicate_submission_prevented": True,
                 "invocation_id": run.invocation_id,
                 "message": "Query get_galaxy_workflow_status for this invocation instead of resubmitting"}
-    wf_id = args.workflow_id or ctx.settings.galaxy_workflow_id
+    layout = args.layout or _layout_from_samplesheet(ctx, args.samplesheet_artifact)
+    wf_id = _resolve_workflow_id(ctx, args.workflow_id, layout)
     if not wf_id:
         return {"ok": False, "status": "CONFIG_REQUIRED", "error": "No workflow ID configured"}
     history_id = args.history_id or (run.remote_history_id if run else "")
     try:
         gi = _gi(ctx)
-        inv = gi.workflows.invoke_workflow(wf_id, inputs=args.inputs or None,
+        wf = gi.workflows.show_workflow(wf_id)
+        declared = wf.get("inputs") or {}
+        supplied = args.inputs or {}
+        missing = []
+        for idx, spec in declared.items():
+            if not isinstance(spec, dict):
+                continue
+            label = str(spec.get("label", ""))
+            if str(idx) in supplied or label in supplied:
+                continue
+            if spec.get("value") not in (None, "", [], {}):
+                continue  # the workflow itself declares a usable default
+            missing.append({"index": str(idx), "label": label})
+        if missing:
+            payload = {
+                "ok": False, "status": "CONFIG_REQUIRED", "workflow_id": wf_id,
+                "workflow_name": wf.get("name", ""), "layout": layout or "paired",
+                "missing_inputs": missing, "declared_inputs": len(declared),
+                "message": "Workflow inputs are not fully supplied; NO remote job was submitted",
+                "note": "Provide the FASTQ dataset collection, reference genome/annotation "
+                        "and workflow parameters through 'inputs'. Reference resources are "
+                        "never invented by the Agent.",
+                "simulated": False,
+            }
+            path = ctx.storage.write_json(ctx.subdir("samplesheet") / "galaxy_input_mapping.json", payload)
+            ctx.register_result("galaxy_input_mapping", path, {"status": "CONFIG_REQUIRED"})
+            payload["artifact"] = ctx.storage.relative(path)
+            return payload
+        tool_versions = sorted({str(s.get("tool_version")) for s in (wf.get("steps") or {}).values()
+                                if isinstance(s, dict) and s.get("tool_version")})
+        version = str(wf.get("version", ctx.settings.galaxy_workflow_version))
+        inv = gi.workflows.invoke_workflow(wf_id, inputs=supplied,
                                            params=args.params or None,
                                            history_id=history_id or None)
         inv_id = inv.get("id", "") if isinstance(inv, dict) else ""
@@ -299,10 +370,12 @@ def invoke_rnaseq_workflow(args: InvokeRnaseqWorkflowArgs, ctx: ToolContext) -> 
                     remote_history_id=inv.get("history_id", history_id) or history_id,
                     status="submitted",
                     output_manifest={"idempotency_key": args.idempotency_key,
-                                     "workflow_version": ctx.settings.galaxy_workflow_version})
+                                     "workflow_version": version,
+                                     "tool_versions": tool_versions, "layout": layout or "paired"})
         return {"ok": True, "status": "submitted", "invocation_id": inv_id,
                 "history_id": history_id, "workflow_id": wf_id,
-                "workflow_version": ctx.settings.galaxy_workflow_version,
+                "workflow_version": version, "layout": layout or "paired",
+                "tool_versions": tool_versions,
                 "submitted_at": datetime.now(timezone.utc).isoformat()}
     except Exception as exc:  # noqa: BLE001
         _update_run(ctx, status="failed")
@@ -356,6 +429,15 @@ def get_galaxy_workflow_status(args: InvocationArgs, ctx: ToolContext) -> dict[s
         return {"ok": False, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}
 
 
+def _classify_output(name: str) -> str:
+    low = str(name or "").lower()
+    if any(k in low for k in ("quant.sf", "salmon", "tpm", "fpkm")):
+        return "SALMON_QUANT"  # normalized / transcript-level: never feed to PyDESeq2
+    if any(k in low for k in ("count", "counts", "matrix", "featurecounts")):
+        return "GENE_COUNT_MATRIX"
+    return "OTHER"
+
+
 @registry.register("collect_galaxy_outputs",
                    "Collect output dataset IDs from a Galaxy invocation and classify the "
                    "output type (gene-level raw count matrix vs Salmon quant.sf).",
@@ -367,19 +449,37 @@ def collect_galaxy_outputs(args: InvocationArgs, ctx: ToolContext) -> dict[str, 
     if not inv_id:
         return {"ok": False, "status": "CONFIG_REQUIRED", "error": "No invocation recorded"}
     try:
-        inv = _gi(ctx).invocations.show_invocation(inv_id)
+        gi = _gi(ctx)
+        inv = gi.invocations.show_invocation(inv_id)
         outputs: list[dict[str, Any]] = []
         for label, ds in (inv.get("outputs") or {}).items():
             if not isinstance(ds, dict):
                 continue
             name = str(ds.get("name", label))
-            kind = "SALMON_QUANT" if "quant.sf" in name.lower() or "salmon" in name.lower() else (
-                "GENE_COUNT_MATRIX" if any(k in name.lower() for k in ("count", "counts", "matrix")) else "OTHER")
+            kind = _classify_output(name)
             outputs.append({"label": label, "dataset_id": ds.get("id", ""),
                             "name": name, "inferred_type": kind,
-                            "usable_for_pydeseq2": kind == "GENE_COUNT_MATRIX"})
+                            "usable_for_pydeseq2": kind == "GENE_COUNT_MATRIX",
+                            "source": "invocation_outputs"})
+        # Published UseGalaxy.org RNA-seq workflows do not declare workflow_outputs.
+        # In that case, inspect the real invocation history contents instead.
+        if not outputs:
+            hid = inv.get("history_id") or (_run(ctx).remote_history_id if _run(ctx) else "")
+            contents = gi.histories.show_history(hid, contents=True) if hid else []
+            for ds in contents or []:
+                if not isinstance(ds, dict):
+                    continue
+                name = str(ds.get("name", ""))
+                kind = _classify_output(name)
+                if kind == "OTHER":
+                    continue
+                outputs.append({"label": name, "dataset_id": ds.get("id", ""), "name": name,
+                                "inferred_type": kind,
+                                "usable_for_pydeseq2": kind == "GENE_COUNT_MATRIX",
+                                "source": "history_contents_fallback"})
         salmon = [o for o in outputs if o["inferred_type"] == "SALMON_QUANT"]
         payload = {"ok": True, "status": "success", "invocation_id": inv_id, "outputs": outputs,
+                   "outputs_source": outputs[0]["source"] if outputs else "none",
                    "warning": "Salmon quant.sf / TPM outputs are NOT raw counts and are rejected "
                               "until a tximport-equivalent conversion is validated" if salmon else ""}
         _update_run(ctx, output_manifest={"outputs": outputs})

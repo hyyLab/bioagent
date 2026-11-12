@@ -283,8 +283,10 @@ class DeterministicPolicy:
             if tool == "upload_fastq_files":
                 return Decision("invoke_rnaseq_workflow",
                                 {"history_id": last.get("history_id", ""),
+                                 "samplesheet_artifact": self.s.get("samplesheet_artifact", ""),
                                  "idempotency_key": self.s.get("task_id", "")},
-                                "Files uploaded; submit workflow once with an idempotency key")
+                                "Files uploaded; match inputs against the workflow definition "
+                                "and submit once with an idempotency key")
             if tool == "invoke_rnaseq_workflow":
                 return Decision("get_galaxy_workflow_status",
                                 {"invocation_id": last.get("invocation_id", "")},

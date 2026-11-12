@@ -121,8 +121,14 @@ def test_mock_adapter_call_sequence(ctx, monkeypatch):
     assert val.ok and "0" in val.data["inputs"]
     hist = registry.invoke(WORKFLOW, "create_galaxy_history", {}, ctx)
     assert hist.data["history_id"] == "hist1"
-    inv = registry.invoke(WORKFLOW, "invoke_rnaseq_workflow", {"history_id": "hist1"}, ctx)
+    incomplete = registry.invoke(WORKFLOW, "invoke_rnaseq_workflow", {"history_id": "hist1"}, ctx)
+    assert incomplete.data["status"] == "CONFIG_REQUIRED"
+    assert incomplete.data["missing_inputs"] == [{"index": "0", "label": "FASTQ"}]
+    assert incomplete.data["simulated"] is False, "Incomplete inputs must not submit a remote job"
+    inv = registry.invoke(WORKFLOW, "invoke_rnaseq_workflow",
+                          {"history_id": "hist1", "inputs": {"0": {"id": "ds1", "src": "hda"}}}, ctx)
     assert inv.data["invocation_id"] == "inv1"
+    assert "workflow_version" in inv.data
     dup = registry.invoke(WORKFLOW, "invoke_rnaseq_workflow", {"history_id": "hist1"}, ctx)
     assert dup.data["duplicate_submission_prevented"] is True, "Costly job must not be resubmitted"
     status = registry.invoke(WORKFLOW, "get_galaxy_workflow_status", {"invocation_id": "inv1"}, ctx)
@@ -133,3 +139,65 @@ def test_mock_adapter_call_sequence(ctx, monkeypatch):
     assert cancel.ok and cancel.data["cleanup_status"] == "remote_history_still_present"
     clean = registry.invoke(WORKFLOW, "cleanup_galaxy_history", {"history_id": "hist1"}, ctx)
     assert clean.ok and clean.data["cleanup_status"] == "purged"
+
+
+def test_output_classification_never_treats_normalized_data_as_counts():
+    from backend.tools.galaxy import _classify_output
+    assert _classify_output("featureCounts gene counts table") == "GENE_COUNT_MATRIX"
+    assert _classify_output("gene_count_matrix.csv") == "GENE_COUNT_MATRIX"
+    assert _classify_output("salmon quant.sf") == "SALMON_QUANT"
+    assert _classify_output("TPM_matrix.tsv") == "SALMON_QUANT"
+    assert _classify_output("FPKM_normalized.csv") == "SALMON_QUANT"
+    assert _classify_output("MultiQC report") == "OTHER"
+
+
+def test_layout_selects_the_correct_configured_workflow(ctx, monkeypatch):
+    monkeypatch.setattr(ctx.settings, "galaxy_url", "https://galaxy.example.org")
+    monkeypatch.setattr(ctx.settings, "galaxy_api_key", "fake-key")
+    monkeypatch.setattr(ctx.settings, "galaxy_workflow_id", "wf-paired")
+    monkeypatch.setattr(ctx.settings, "galaxy_single_end_workflow_id", "wf-single")
+    monkeypatch.setattr(galaxy, "_gi", lambda c: FakeGalaxy())
+    single = registry.invoke(WORKFLOW, "validate_galaxy_workflow", {"layout": "single"}, ctx)
+    paired = registry.invoke(WORKFLOW, "validate_galaxy_workflow", {"layout": "paired"}, ctx)
+    assert single.data["workflow_id"] == "wf-single"
+    assert paired.data["workflow_id"] == "wf-paired"
+
+    sheet = ctx.subdir("samplesheet") / "single_end.csv"
+    sheet.write_text("sample,fastq_1,fastq_2,layout\nS1,S1.fastq.gz,,single\n", encoding="utf-8")
+    rel = ctx.storage.relative(sheet)
+    invoke = registry.invoke(WORKFLOW, "invoke_rnaseq_workflow",
+                             {"samplesheet_artifact": rel}, ctx)
+    assert invoke.data["status"] == "CONFIG_REQUIRED"
+    assert invoke.data["workflow_id"] == "wf-single", "Layout must be read from the real samplesheet"
+
+
+def test_outputs_fall_back_to_real_history_contents(ctx, monkeypatch):
+    """Published workflows may declare no workflow_outputs; collect from history instead."""
+    class FakeNoOutputs(FakeGalaxy):
+        def __init__(self):
+            super().__init__()
+            self.invocations = type("Inv", (), {
+                "show_invocation": lambda self, iid: {
+                    "id": iid, "state": "ok", "outputs": {}, "history_id": "hist1",
+                    "steps": [], "state_details": {"ok": 1}},
+                "cancel_invocation": lambda self, iid: None,
+            })()
+            self.histories = type("Hist", (), {
+                "create_history": lambda self, name: {"id": "hist1", "name": name},
+                "delete_history": lambda self, hid, purge=True: None,
+                "show_history": lambda self, hid, contents=False: [
+                    {"id": "d1", "name": "featureCounts gene counts table"},
+                    {"id": "d2", "name": "Salmon quant.sf"},
+                    {"id": "d3", "name": "MultiQC report"}],
+            })()
+
+    monkeypatch.setattr(ctx.settings, "galaxy_url", "https://galaxy.example.org")
+    monkeypatch.setattr(ctx.settings, "galaxy_api_key", "fake-key")
+    monkeypatch.setattr(ctx.settings, "galaxy_workflow_id", "wf1")
+    monkeypatch.setattr(galaxy, "_gi", lambda c: FakeNoOutputs())
+    out = registry.invoke(WORKFLOW, "collect_galaxy_outputs", {"invocation_id": "inv1"}, ctx)
+    assert out.ok
+    assert out.data["outputs_source"] == "history_contents_fallback"
+    kinds = {o["inferred_type"] for o in out.data["outputs"]}
+    assert "GENE_COUNT_MATRIX" in kinds and "SALMON_QUANT" in kinds
+    assert out.data["warning"]
