@@ -521,6 +521,12 @@ def ground_tool_args(tool: str, args: dict[str, Any], state: dict[str, Any],
                     "analysis_config", "counts_csv"):
             if key in out or state.get(key):
                 put(key, state.get(key, ""), "shared task state")
+        # If shared state has no real CSV artifact, any model-supplied
+        # counts_csv is invented: drop it so the tool reads the dataset id.
+        if out.get("counts_csv") and not state.get("counts_csv") and count_id:
+            out.pop("counts_csv", None)
+            fixes.append("counts_csv <- removed (no real CSV artifact; "
+                         "counts_dataset_id is used instead)")
         put("control", comp.get("control", ""), "research plan")
         put("treatment", comp.get("treatment", ""), "research plan")
         put("padj_threshold", state.get("padj_threshold", 0.05), "task config")
