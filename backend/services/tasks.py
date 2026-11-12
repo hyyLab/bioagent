@@ -206,15 +206,22 @@ class WorkerManager:
                     db.commit()
 
     def recover(self) -> None:
-        """Restart-safe: re-queue tasks that were running when the process died."""
+        """Restart-safe: only resume tasks that were actually mid-execution.
+
+        Tasks paused at a human-in-the-loop checkpoint (awaiting_*) must stay
+        paused -- auto-resuming them would silently bypass user approval.
+        """
         runtime = get_runtime()
         with SessionLocal() as db:
-            tasks = db.query(ResearchTask).filter(ResearchTask.task_status.in_(PENDING_STATUSES)).all()
+            tasks = db.query(ResearchTask).filter(
+                ResearchTask.task_status.in_(("queued", "running"))).all()
             ids = [t.id for t in tasks]
         for tid in ids:
             try:
                 snap = runtime.snapshot(tid)
-                if snap and snap.next:
+                if snap and snap.next and not any(
+                        n in {"await_user_input", "human_approval", "upload_authorization"}
+                        for n in (snap.next or ())):
                     enqueue(tid, mode="resume", updates={}, idempotency_key=f"recover:{tid}")
             except Exception:  # noqa: BLE001
                 continue

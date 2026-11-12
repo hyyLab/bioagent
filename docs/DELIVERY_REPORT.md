@@ -45,8 +45,8 @@ React 18 + TypeScript + Vite  ──/api──>  FastAPI 0.119 (Pydantic 2 / SQL
 
 `backend/agents/react.py`：`决策 → 白名单工具调用 → Tool Result → Observation → 下一轮决策`。
 
-- **LLM 策略**：`ChatOpenAI.bind_tools(openai_schemas)`（已核对 langchain-openai 1.7.4 / langchain-core 1.8.0 / langgraph 1.2.20 的实际 API），模型返回 `tool_calls` 后由注册表真实执行；每轮把上一轮压缩、脱敏后的 Observation 作为新消息喂回模型，由模型决定继续或结束。
-- **确定性策略**（当前默认，因无 LLM Key）：仍真实调用工具，并**根据 Observation 分支**。例如 `inspect_count_matrix` 返回 `NOT_RAW_COUNTS` 时立即 `finish`，不会继续调用下游统计工具。该模式在事件、配置和报告中标记 `model_driven=False`，不冒充模型驱动。
+- **LLM 策略**（本机已配置）：`ChatOpenAI.bind_tools(openai_schemas)`（已核对 langchain-openai 1.7.4 / langchain-core 1.8.0 / langgraph 1.2.20 的实际 API），模型返回 `tool_calls` 后由注册表真实执行；每轮把上一轮压缩、脱敏后的 Observation 作为新消息喂回模型，由模型决定继续或结束。事实参数由 `ground_tool_args()` 从 State/Observation 注入，`repeat_guard` / `finish_guard` 保证阶段必要工具不被跳过。
+- **确定性策略**（未配置密钥时的默认）：仍真实调用工具，并**根据 Observation 分支**。例如 `inspect_count_matrix` 返回 `NOT_RAW_COUNTS` 时立即 `finish`，不会继续调用下游统计工具。该模式在事件与配置中标记 `model_driven=False`，不冒充模型驱动。
 - 约束：System Prompt、专属工具白名单、Pydantic Tool Schema、最大轮数（3–6）、最大连续失败重试、终止条件、异常处理、工具级耗时记录。
 - 禁止：Shell、任意 Python、任意 SQL、任意文件删除、未登记远程 API；注册表统一拦截并校验参数。
 
@@ -150,6 +150,7 @@ docs/
 | 12 类数据质量场景 | TPM/FPKM/Salmon/重复 ID/缺失/负值/非整数/空文件/损坏文件/重复不足/批次混杂/样本不匹配 均被正确识别 |
 | ReAct | 真实工具调用、Observation 进入下一轮、阻断后停止、白名单与轮数上限 |
 | Galaxy 适配器 | 真实连接（Galaxy 26.2）、2 个工作流导入、双端/单端工作流校验、输入清单核验、授权门禁、幂等、history 输出兜底（Mock）；**真实 FASTQ 上传与远程运行未验证** |
+| LLM 模型驱动端到端 | SiliconFlow `zai-org/GLM-5.3-Flash`：5 个 Agent 全部 `llm_tool_calling`，路径 B 完整闭环，400 基因 / 40 显著 / 14 条真实 PubMed 记录 / 3 种报告 / Reviewer `pass` |
 | 外部 API 实测 | `docs/EXTERNAL_API_VERIFICATION.md`：g:Profiler 返回 197 个真实 GO term、Reactome 10 条通路、PubMed ESearch 3 个真实 PMID、EFetch 3 条记录 |
 | Agent Evaluation | 10 个案例全部通过，见 `docs/AGENT_EVALUATION.md` |
 | Windows 兼容性 | 相对路径解析、防穿越、无 Linux 专用依赖、SQLite 原生可用 |
@@ -197,13 +198,27 @@ Reports: ['markdown', 'html', 'pdf']
 | 配置存放 | 本地 `.env`（git 忽略），仓库不含凭据 |
 | 未执行 | 原始 FASTQ 上传、invocation 提交、状态轮询、结果下载、取消与清理；需要真实数据、参考资源以及用户在界面上的单独授权 |
 
+### LLM 配置与实测记录（2026-11-12）
+
+| 项 | 真实结果 |
+| --- | --- |
+| 端点 / 模型 | SiliconFlow `https://api.siliconflow.cn/v1`，`zai-org/GLM-5.3-Flash`（用户口述 "GLM-5.3-flash"；API 实际 ID 带 `zai-org/` 前缀）。密钥写入本地 `.env`，不入库 |
+| 能力验证 | `ChatOpenAI.bind_tools` 返回真实 `tool_calls`；Planner ReAct 2 轮完成、参数全部合法、模型主动 finish |
+| 换模型对比 | `XingChenAGI/Xing4.0-29B`：3 轮、中间一次 Pydantic 参数校验失败、最终 `max_rounds_reached`；完整链路出现 `OpenAIConnectionError` 并停在 `needs_attention` |
+| 发现的问题 | 模型会编造事实参数（dataset ID 当 artifact 路径、把 `user_confirmed_raw_counts` 翻成 false、丢掉真实分组、虚构 `deg_up` 文件）、重复调用已成功工具、在 Evidence 阶段第一轮直接返回纯文本而不调任何工具 |
+| 修复 | `ground_tool_args()` 从真实 State/Observation 注入事实参数；`repeat_guard` / `finish_guard` 让确定性策略接管；`recover()` 不再自动 resume 人工确认中断点；`audit_report` 清除模型编造的报告路径；SDK 层 `max_retries=2` |
+| 完整路径 B | `completed`：130 个事件、32 个结果文件、400 基因 / 40 显著、14 条真实 PubMed 记录、3 种报告、Reviewer `pass`、无执行错误 |
+| 事件标记 | 5 个 Agent 的 `agent_start.policy=llm_tool_calling`、`agent_completed.model_driven=true`；`grounded_corrections` 逐 Agent 记录，可在 Trace 中查看 |
+| 文献摘要 | `llm_summaries_used=true`：摘要由模型基于真实 PubMed 摘要生成（≤2 句，不声称全文或因果） |
+| 语义边界 | 模型决定工具选择、顺序与终止时机；事实参数、阶段必要工具、统计结果与引用由确定性代码保证。不是「模型全自动」 |
+
 ---
 
 ## 10. 尚未配置或尚未验证的功能
 
 | 项 | 状态 |
 | --- | --- |
-| LLM 真实 model tool calling | 适配器已按 langchain-openai 1.7.4 实现并核对 `bind_tools`；**当前无 LLM_API_KEY / LLM_BASE_URL，真实模型集成测试未验证**。默认确定性策略明确标记 `model_driven=False` |
+| LLM 真实 model tool calling | **已在 SiliconFlow `zai-org/GLM-5.3-Flash` 实跑验证**：真实 `bind_tools` + 完整路径 B 闭环。换用其他模型需重新验证，且必须保留参数 grounding 与阶段护栏；默认确定性策略在未配置密钥时明确标记 `model_driven=False` |
 | Galaxy 真实 FASTQ 上游 | 连接、工作流列表、工作流定义校验已在真实 `usegalaxy.org` 验证；**真实上传 / invocation 提交 / 状态轮询 / 结果下载 / 取消 / 清理仍未执行**（无真实 FASTQ 数据、无上传授权、缺参考基因组/GTF）。这些步骤不会用 Mock 结果冒充 |
 | Salmon → tximport 等价转换 | 明确不支持并拒绝自动转换 |
 | 文献证据 stance | 关键词启发式，非专家判定；只读取摘要，不声称全文 |
@@ -219,7 +234,7 @@ Reports: ['markdown', 'html', 'pdf']
 
 - 开发沙盒为 Windows 原生 Python 3.12.3（Anaconda 附带的解释器，但项目只用标准 `venv`，未创建 Conda 环境）。
 - 网络对 PyPI / npm / GitHub API / PubMed / g:Profiler / Reactome 均可达（HTTP 200）。
-- 无 LLM Key；Galaxy Key 已写入本地 `.env`（git 忽略、不入库），NCBI_EMAIL 仍未设置（测试中使用占位邮箱；生产请按 NCBI 政策填写真实邮箱）。
+- LLM Key 与 Galaxy Key 均已写入本地 `.env`（git 忽略、不入库），NCBI_EMAIL 仍未设置（测试中使用占位邮箱；生产请按 NCBI 政策填写真实邮箱）。
 - 单个 worker 线程串行执行任务；SQLite WAL 模式。
 - 合成测试数据固定随机种子，**只能用于程序验证，不能作为生物学结论**。
 

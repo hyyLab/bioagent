@@ -167,8 +167,9 @@ function Dashboard({ config, onOpen }: { config: Rec | null; onOpen: (p: Page, i
           ['存储目录', config?.storage_root ?? '—'],
         ]} />
         <div className="notice info">
-          LLM 未配置时，系统仍执行真实工具调用并把 Observation 反馈给下一轮决策，
-          但决策由确定性策略产生，报告中会明确标记，不冒充模型驱动。
+          {llm
+            ? `当前由 ${config?.llm_model} 决定工具选择与终止时机；事实参数由真实 State / Observation 注入，统计结果与文献证据仍来自真实工具。未配置密钥时自动回退确定性 ReAct 策略。`
+            : '未配置大语言模型时，系统仍执行真实工具调用并把 Observation 反馈给下一轮决策，但决策由确定性策略产生，事件与配置中明确标记，不冒充模型驱动。'}
         </div>
       </div>
     </div>

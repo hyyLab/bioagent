@@ -26,7 +26,7 @@ def build_chat_model(settings: Settings | None = None) -> Any | None:
             api_key=settings.llm_api_key,
             temperature=settings.llm_temperature,
             timeout=settings.llm_timeout_seconds,
-            max_retries=0,
+            max_retries=2,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("LLM unavailable, using deterministic ReAct policy: %s", type(exc).__name__)

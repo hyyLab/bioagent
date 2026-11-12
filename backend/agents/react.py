@@ -53,6 +53,7 @@ class ReActResult:
     observations: list[dict[str, Any]] = field(default_factory=list)
     final: dict[str, Any] = field(default_factory=dict)
     model_driven: bool = False
+    grounded_corrections: int = 0
     error: str = ""
     stop_reason: str = ""
 
@@ -439,6 +440,154 @@ class LLMPolicy:
                         "Model-selected tool call based on the latest observation")
 
 
+def ground_tool_args(tool: str, args: dict[str, Any], state: dict[str, Any],
+                     observations: list[dict[str, Any]]) -> tuple[dict[str, Any], list[str]]:
+    """Keep MODEL-driven tool calls grounded in real State / prior Observations.
+
+    The model decides WHICH tool to call, in what order, and WHEN to stop.
+    Factual arguments (dataset IDs, artifact paths, declared data type, real
+    group labels, thresholds, the parsed intent) come from State or the last
+    real Observation. This prevents a model from inventing IDs, rewriting the
+    parsed plan, or silently flipping the user's raw-counts confirmation.
+
+    Every correction is returned so it can be recorded in the execution trace.
+    Deterministic-policy runs are untouched.
+    """
+    out = dict(args)
+    fixes: list[str] = []
+
+    def put(key: str, value: Any, reason: str) -> None:
+        if value in (None, "", [], {}):
+            return
+        if out.get(key) != value:
+            out[key] = value
+            fixes.append(f"{key} <- {reason}")
+
+    def last(tool_name: str) -> dict[str, Any]:
+        return next((o for o in reversed(observations) if o.get("tool_name") == tool_name), {})
+
+    count_id = next((d.get("id", "") for d in state.get("datasets", [])
+                     if d.get("kind") == "COUNT_MATRIX"), "")
+    plan = state.get("research_plan") or {}
+    comp = plan.get("comparison") or {}
+
+    if tool == "parse_research_request":
+        put("request", state.get("user_request", ""), "task request")
+        put("dataset_filenames", [d.get("file_name", "") for d in state.get("datasets", [])],
+            "real uploaded filenames")
+        put("samplesheet_groups", state.get("available_groups", []), "real groups from metadata")
+        put("declared_data_type", state.get("declared_data_type", ""), "user declaration")
+        put("organism_hint", state.get("project_organism", ""), "project organism")
+
+    elif tool == "build_research_plan":
+        parsed = last("parse_research_request").get("parsed")
+        if isinstance(parsed, dict) and parsed:
+            put("parsed", parsed, "parse_research_request observation verbatim")
+            put("control", (parsed.get("comparison") or {}).get("control", ""), "parsed comparison")
+            put("treatment", (parsed.get("comparison") or {}).get("treatment", ""), "parsed comparison")
+            put("data_input_type", parsed.get("data_input_type", "UNKNOWN"), "parsed data input type")
+            put("organism", parsed.get("organism", ""), "parsed organism")
+        if out.get("confirmed") is not False:
+            fixes.append("confirmed <- forced False (human approval decides this)")
+        out["confirmed"] = False
+
+    elif tool == "inspect_count_matrix":
+        put("dataset_id", count_id, "registered COUNT_MATRIX dataset")
+        put("declared_data_type", state.get("declared_data_type", ""), "task config")
+        if "user_confirmed_raw_counts" in out or state.get("user_confirmed_raw_counts") is not None:
+            real = bool(state.get("user_confirmed_raw_counts", False))
+            if out.get("user_confirmed_raw_counts") != real:
+                out["user_confirmed_raw_counts"] = real
+                fixes.append("user_confirmed_raw_counts <- task config (never model-invented)")
+
+    elif tool == "validate_sample_metadata":
+        put("matrix_artifact", last("inspect_count_matrix").get("artifact") or
+            state.get("matrix_artifact", ""), "real matrix inspection artifact")
+
+    elif tool == "check_experimental_design":
+        ma = str(out.get("metadata_artifact") or "")
+        if "/" not in ma:
+            real = (state.get("metadata_artifact") or
+                    last("validate_sample_metadata").get("artifact") or "")
+            put("metadata_artifact", real, "real metadata artifact path")
+        put("control", comp.get("control", ""), "research plan")
+        put("treatment", comp.get("treatment", ""), "research plan")
+        put("min_samples_per_group", state.get("min_samples_per_group", 2), "task config")
+
+    elif tool == "run_pydeseq2":
+        put("counts_dataset_id", count_id, "registered COUNT_MATRIX dataset")
+        for key in ("metadata_artifact", "design_artifact", "qc_artifact",
+                    "analysis_config", "counts_csv"):
+            if key in out or state.get(key):
+                put(key, state.get(key, ""), "shared task state")
+        put("control", comp.get("control", ""), "research plan")
+        put("treatment", comp.get("treatment", ""), "research plan")
+        put("padj_threshold", state.get("padj_threshold", 0.05), "task config")
+        put("log2fc_threshold", state.get("log2fc_threshold", 1.0), "task config")
+
+    elif tool == "generate_rnaseq_plots":
+        put("deseq2_artifact", last("run_pydeseq2").get("analysis_metadata") or
+            state.get("analysis_metadata_artifact", ""), "real PyDESeq2 metadata artifact")
+
+    if tool in ("run_go_enrichment", "validate_gene_identifiers"):
+        put("organism", state.get("organism_gprofiler_id", ""), "parsed organism id")
+
+    if tool == "audit_report":
+        # The report is generated AFTER the review; a model-supplied report path
+        # would be fabricated and would create a false MISSING_REPORT blocker.
+        if out.get("report_markdown"):
+            out.pop("report_markdown", None)
+            fixes.append("report_markdown <- cleared (report does not exist yet)")
+        real_artifacts = state.get("validation_artifacts") or []
+        if real_artifacts and out.get("validation_artifacts") != real_artifacts:
+            out["validation_artifacts"] = real_artifacts
+            fixes.append("validation_artifacts <- real artifacts from state")
+
+    # Evidence / Reviewer tools take paths to REAL result files. A model tends
+    # to invent short names such as "deg_up"; inject the actual artifacts from
+    # shared state instead. Missing arguments are injected too, so the model
+    # cannot skip a required input by omitting it.
+    inject_map: dict[str, dict[str, str]] = {
+        "run_go_enrichment": {"genes_file": "significant_csv", "background_file": "results_csv"},
+        "run_reactome_enrichment": {"genes_file": "significant_csv"},
+        "validate_gene_identifiers": {"genes_file": "significant_csv"},
+        "summarize_pathway_results": {"go_artifact": "go_artifact",
+                                      "reactome_artifact": "reactome_artifact"},
+        "validate_analysis_metadata": {"analysis_metadata": "analysis_metadata_artifact"},
+        "validate_statistical_results": {"results_csv": "results_csv",
+                                         "significant_csv": "significant_csv",
+                                         "analysis_metadata": "analysis_metadata_artifact"},
+        "validate_enrichment_results": {"enrichment_summary": "enrichment_summary_artifact"},
+        "validate_citations": {"literature_evidence": "literature_evidence_artifact"},
+        "retrieve_relevant_abstracts": {"records_artifact": "pubmed_details_artifact"},
+        "summarize_evidence": {"records_artifact": "ranked_abstracts_artifact"},
+    }
+    for arg_key, state_key in inject_map.get(tool, {}).items():
+        real = state.get(state_key, "")
+        if not real:
+            continue
+        cur = out.get(arg_key)
+        if isinstance(cur, str) and "/" in cur:
+            continue
+        out[arg_key] = real
+        fixes.append(f"{arg_key} <- {state_key} (real result file)")
+
+    # Generic guard: artifact-like arguments must be real relative storage paths.
+    for key, value in list(out.items()):
+        if not (key.endswith("_artifact") or key.endswith("_csv") or key.endswith("_file")):
+            continue
+        if isinstance(value, str) and value and "/" in value:
+            continue
+        candidate = state.get(key) or ""
+        if not candidate:
+            candidate = next((o.get("artifact", "") for o in reversed(observations)
+                              if o.get("ok") and o.get("artifact")), "")
+        if candidate and out.get(key) != candidate:
+            out[key] = candidate
+            fixes.append(f"{key} <- real artifact path (generic guard)")
+    return out, fixes
+
+
 class ReActRunner:
     def __init__(self, ctx: ToolContext, llm: Any | None = None):
         self.ctx = ctx
@@ -466,6 +615,36 @@ class ReActRunner:
         for round_index in range(agent.max_tool_rounds):
             try:
                 decision = policy.decide(observations, round_index)
+                if (model_driven and tool_calls and not decision.finish
+                        and decision.tool_name == tool_calls[-1]["tool"]
+                        and decision.args == tool_calls[-1]["arguments"]
+                        and tool_calls[-1]["ok"]):
+                    # A model repeating a successful call would burn a round
+                    # without new information. The rule policy knows the next
+                    # required step from the real observations.
+                    guard = DeterministicPolicy(state, phase, agent.name).decide(
+                        observations, round_index)
+                    logger.info("Repeated %s call replaced by deterministic next step",
+                                decision.tool_name)
+                    decision = guard
+                    rec.emit(agent.name, "decision", tool_name=guard.tool_name or "",
+                             output_summary={"action": "repeat_guard",
+                                             "rationale": "Model repeated a successful tool call; "
+                                                          "deterministic policy chose the next step"})
+                if model_driven and decision.finish:
+                    # A model sometimes answers in plain text before running
+                    # any tool for the stage. The rule policy knows which tools
+                    # are still required from the real observations.
+                    guard = DeterministicPolicy(state, phase, agent.name).decide(
+                        observations, round_index)
+                    if not guard.finish:
+                        logger.info("Model finished early in phase %s; deterministic policy continues",
+                                    phase)
+                        decision = guard
+                        rec.emit(agent.name, "decision", tool_name=guard.tool_name or "",
+                                 output_summary={"action": "finish_guard",
+                                                 "rationale": "Model ended the stage before required "
+                                                              "tools ran; deterministic policy continues"})
             except Exception as exc:  # noqa: BLE001
                 logger.exception("ReAct policy failed")
                 rec.emit(agent.name, "decision", status="failed",
@@ -479,14 +658,21 @@ class ReActRunner:
                     "round": round_index + 1})
                 stop_reason = "agent_decided_finish"
                 break
+            args = decision.args
+            corrections: list[str] = []
+            if model_driven:
+                args, corrections = ground_tool_args(decision.tool_name or "", args,
+                                                     state, observations)
             rec.emit(agent.name, "decision", tool_name=decision.tool_name or "",
-                     input_summary={"round": round_index + 1, "arguments": decision.args},
+                     input_summary={"round": round_index + 1, "arguments": args,
+                                    "grounded_corrections": corrections},
                      output_summary={"rationale": decision.rationale})
             rec.emit(agent.name, "tool_call", tool_name=decision.tool_name or "",
-                     input_summary={"arguments": decision.args})
-            result = registry.invoke(agent.name, decision.tool_name or "", decision.args, self.ctx)
-            tool_calls.append({"tool": decision.tool_name, "arguments": decision.args,
-                               "ok": result.ok, "duration_ms": result.duration_ms})
+                     input_summary={"arguments": args})
+            result = registry.invoke(agent.name, decision.tool_name or "", args, self.ctx)
+            tool_calls.append({"tool": decision.tool_name, "arguments": args,
+                               "ok": result.ok, "duration_ms": result.duration_ms,
+                               "grounded_corrections": corrections})
             rec.emit(agent.name, "tool_result", tool_name=result.tool_name,
                      status="success" if result.ok else "failed", duration_ms=result.duration_ms,
                      output_summary={"ok": result.ok, "error": result.error,
@@ -507,11 +693,14 @@ class ReActRunner:
         else:
             stop_reason = "max_rounds_reached"
 
+        n_corrections = sum(len(c.get("grounded_corrections", [])) for c in tool_calls)
         rec.emit(agent.name, "agent_completed" if ok else "agent_failed",
                  status="success" if ok else "failed",
                  output_summary={"rounds": len(tool_calls), "stop_reason": stop_reason,
-                                 "tools": [c["tool"] for c in tool_calls], "final": final})
+                                 "tools": [c["tool"] for c in tool_calls], "final": final,
+                                 "model_driven": model_driven,
+                                 "grounded_corrections": n_corrections})
         return ReActResult(ok=ok, agent=agent.name, phase=phase, rounds=len(tool_calls),
                            tool_calls=tool_calls, observations=observations, final=final,
-                           model_driven=model_driven, stop_reason=stop_reason,
-                           error=final.get("error", ""))
+                           model_driven=model_driven, grounded_corrections=n_corrections,
+                           stop_reason=stop_reason, error=final.get("error", ""))

@@ -78,3 +78,71 @@ def test_llm_tool_calling_is_explicitly_unverified_without_key(ctx):
     assert registry.openai_schemas(PLANNER), "Tool schemas must still be generated for real LLM use"
     schema = registry.openai_schemas(PLANNER)[0]
     assert schema["type"] == "function" and "parameters" in schema["function"]
+
+
+def test_model_driven_args_are_grounded_in_real_state_and_observation():
+    """A model must not invent factual arguments; grounding injects real values."""
+    from backend.agents.react import ground_tool_args
+
+    state = {
+        "user_request": "比较处理组与对照组的差异表达基因",
+        "project_organism": "Homo sapiens",
+        "datasets": [{"id": "ds_real", "file_name": "counts.csv", "kind": "COUNT_MATRIX"}],
+        "available_groups": ["Control", "Treated"],
+        "declared_data_type": "raw_counts",
+        "user_confirmed_raw_counts": True,
+        "research_plan": {"comparison": {"control": "Control", "treatment": "Treated"}},
+        "metadata_artifact": "projects/p/tasks/t/qc/metadata.json",
+        "significant_csv": "projects/p/tasks/t/differential_expression/significant_genes.csv",
+        "results_csv": "projects/p/tasks/t/differential_expression/deseq2_results.csv",
+        "organism_gprofiler_id": "hsapiens",
+        "padj_threshold": 0.05,
+        "log2fc_threshold": 1.0,
+    }
+    parsed = {"research_goal": "识别差异表达基因", "organism": "Homo sapiens",
+              "data_input_type": "COUNT_MATRIX",
+              "comparison": {"control": "Control", "treatment": "Treated", "direction": ""},
+              "missing_information": []}
+    observations = [
+        {"tool_name": "parse_research_request", "ok": True, "parsed": parsed,
+         "artifact": "projects/p/tasks/t/input/parsed.json"},
+    ]
+
+    args, fixes = ground_tool_args("parse_research_request",
+                                   {"request": "模型编的请求", "samplesheet_groups": []},
+                                   state, observations)
+    assert args["request"] == state["user_request"]
+    assert args["samplesheet_groups"] == ["Control", "Treated"]
+    assert args["declared_data_type"] == "raw_counts"
+    assert fixes
+
+    args, fixes = ground_tool_args("inspect_count_matrix",
+                                   {"dataset_id": "ds_hallucinated",
+                                    "user_confirmed_raw_counts": False,
+                                    "declared_data_type": "TPM"},
+                                   state, observations)
+    assert args["dataset_id"] == "ds_real"
+    assert args["user_confirmed_raw_counts"] is True
+    assert args["declared_data_type"] == "raw_counts"
+
+    args, fixes = ground_tool_args("build_research_plan",
+                                   {"parsed": {"research_goal": "模型自己编的目标"},
+                                    "confirmed": True, "control": "", "treatment": ""},
+                                   state, observations)
+    assert args["parsed"] == parsed
+    assert args["confirmed"] is False
+    assert args["control"] == "Control" and args["treatment"] == "Treated"
+
+    args, fixes = ground_tool_args("check_experimental_design",
+                                   {"metadata_artifact": "ds_not_a_path"},
+                                   state, observations)
+    assert args["metadata_artifact"] == state["metadata_artifact"]
+    assert args["control"] == "Control"
+
+    args, fixes = ground_tool_args("run_go_enrichment",
+                                   {"genes_file": "deg_up", "organism": "human"},
+                                   state, observations)
+    assert args["genes_file"] == state["significant_csv"]
+    assert args["background_file"] == state["results_csv"]
+    assert args["organism"] == "hsapiens"
+    assert fixes

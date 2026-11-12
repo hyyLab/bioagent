@@ -64,7 +64,7 @@ def main() -> None:
     tid = task["id"]
     print(f"Task: {tid}")
 
-    def wait_for(target: set[str], timeout: int = 240) -> dict:
+    def wait_for(target: set[str], timeout: int = 600) -> dict:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             detail = req("GET", f"/tasks/{tid}")
@@ -89,7 +89,7 @@ def main() -> None:
     req("POST", f"/tasks/{tid}/approve", json={"note": "Demo approval"})
     print("Approved. Waiting for real PyDESeq2 / enrichment / PubMed / review / report ...")
 
-    final = wait_for({"completed", "failed", "needs_attention", "cancelled"}, timeout=420)
+    final = wait_for({"completed", "failed", "needs_attention", "cancelled"}, timeout=900)
     print(f"Final status: {final['task_status']}")
     results = req("GET", f"/tasks/{tid}/results")
     meta = results.get("analysis_metadata") or {}
