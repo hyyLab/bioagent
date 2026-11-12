@@ -568,8 +568,11 @@ def ground_tool_args(tool: str, args: dict[str, Any], state: dict[str, Any],
         if not real:
             continue
         cur = out.get(arg_key)
-        if isinstance(cur, str) and "/" in cur:
-            continue
+        if cur == real:
+            continue  # model already used the correct value
+        # Unconditional override: these arguments are FACTS about real result
+        # files. A model-invented path (even a plausible-looking relative one
+        # such as "differential_expression/deg_genes_up.txt") must not win.
         out[arg_key] = real
         fixes.append(f"{arg_key} <- {state_key} (real result file)")
 

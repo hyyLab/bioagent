@@ -204,9 +204,9 @@ Reports: ['markdown', 'html', 'pdf']
 | --- | --- |
 | 端点 / 模型 | 当前：ChatAnywhere `https://api.chatanywhere.tech/v1` + `gpt-6-luna`（OpenAI 兼容）。此前测过 SiliconFlow `https://api.siliconflow.cn/v1` + `zai-org/GLM-5.3-Flash` 与 `XingChenAGI/Xing4.0-29B`。密钥写入本地 `.env`，不入库 |
 | 能力验证 | `ChatOpenAI.bind_tools` 返回真实 `tool_calls`；Planner ReAct 2 轮完成、参数全部合法、模型主动 finish |
-| 换模型对比 | `gpt-6-luna`（ChatAnywhere）：Planner 冒烟通过、完整路径 B 一次通过、全程 0 工具失败、Reviewer 0 issues，三者中表现最好。`zai-org/GLM-5.3-Flash`（SiliconFlow）：完成，2 次工具失败后模型自行重试成功。`XingChenAGI/Xing4.0-29B`：端点不稳定（Connection error / Request timed out），且统计失败后乱选不相关工具，停在 `needs_attention` |
+| 换模型对比 | `gpt-6-luna`（ChatAnywhere）：完整路径 B 一次通过、全程 0 工具失败、Reviewer 0 issues，表现最好。`SCNet-Max`（SCNet 免费档）：完成、8 条真实 PubMed、`llm_summaries_used=true`；同平台另 31 个模型需付费（402）。`zai-org/GLM-5.3-Flash`（SiliconFlow）：完成，2 次工具失败后模型自行重试成功。`XingChenAGI/Xing4.0-29B`：端点不稳定且统计失败后乱选工具，停在 `needs_attention`。NVIDIA 免费端点：`mistral-large-4` 失败、`deepseek-v4.1-flash` TLS 随机断连、`kimi-k2.6` 404 |
 | 发现的问题 | 模型会编造事实参数（dataset ID 当 artifact 路径、把 `user_confirmed_raw_counts` 翻成 false、丢掉真实分组、虚构 `deg_up` 文件）、重复调用已成功工具、在 Evidence 阶段第一轮直接返回纯文本而不调任何工具 |
-| 修复 | `ground_tool_args()` 从真实 State/Observation 注入事实参数；`repeat_guard` / `finish_guard` 让确定性策略接管；单轮模型调用失败降级为规则决策并记录 `degraded_rounds`（全部降级时不再标记 model-driven）；`recover()` 不再自动 resume 人工确认中断点；QC blocked 只看最终结论；`audit_report` 清除模型编造的报告路径；SDK 层 `max_retries=2` |
+| 修复 | `ground_tool_args()` 从真实 State/Observation 注入事实参数，结果文件类参数无条件以真实产物为准（模型编造的看似合理的相对路径也会被替换）；`repeat_guard` / `finish_guard` 让确定性策略接管；单轮模型调用失败降级为规则决策并记录 `degraded_rounds`（全部降级时不再标记 model-driven）；`recover()` 不再自动 resume 人工确认中断点；QC blocked 只看最终结论；`audit_report` 清除模型编造的报告路径；SDK 层 `max_retries=2` |
 | 完整路径 B | `completed`：130 个事件、32 个结果文件、400 基因 / 40 显著、14 条真实 PubMed 记录、3 种报告、Reviewer `pass`、无执行错误 |
 | 事件标记 | 5 个 Agent 的 `agent_start.policy=llm_tool_calling`、`agent_completed.model_driven=true`；`grounded_corrections` 逐 Agent 记录，可在 Trace 中查看 |
 | 文献摘要 | `llm_summaries_used=true`：摘要由模型基于真实 PubMed 摘要生成（≤2 句，不声称全文或因果） |

@@ -356,7 +356,7 @@ Start-Process powershell -ArgumentList '-NoExit','-Command','cd F:\bioagent\fron
 3. **前后端启动**：按第 15 节执行；不需要 WSL2 / Docker / Linux VM。
 4. **数据存储目录**：复制整个项目目录到目标盘（例如 `D:\bioagent`），在 `.env` 设置 `STORAGE_ROOT=./storage` 或绝对路径（如 `D:\bioagent\storage`）。相对路径始终相对项目根目录解析，与 shell cwd 无关。
 5. **SQLite 迁移**：复制 `storage/app.db` 与 `storage/checkpoints.db`（若 WAL 模式，先停服务并复制 `-wal`/`-shm` 或执行 `PRAGMA wal_checkpoint(TRUNCATE)`）。数据库中只存相对路径，换盘后无需改记录。若迁移到 MySQL，修改 `DATABASE_URL` 并保证 JSON 列类型兼容。
-6. **LLM 配置**：`.env` 设置 `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`（OpenAI 兼容 chat-completions + tool calling）。已实跑验证：ChatAnywhere `gpt-6-luna`（完成，全程 0 工具失败）与 SiliconFlow `zai-org/GLM-5.3-Flash`（完成，2 次工具失败后重试成功）。留空则使用确定性 ReAct 策略并明确标记。
+6. **LLM 配置**：`.env` 设置 `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`（OpenAI 兼容 chat-completions + tool calling）。已实跑验证：SCNet 免费 `SCNet-Max`（当前配置，完成）、ChatAnywhere `gpt-6-luna`（完成，全程 0 工具失败）与 SiliconFlow `zai-org/GLM-5.3-Flash`（完成）。留空则使用确定性 ReAct 策略并明确标记。
 7. **Galaxy 配置**：设置 `GALAXY_URL` / `GALAXY_API_KEY` / `GALAXY_WORKFLOW_ID` / `GALAXY_WORKFLOW_VERSION`；先用 `get_galaxy_workflows` 与 `validate_galaxy_workflow` 核对。敏感数据用自建实例。
 8. **Windows 原生路径**：所有代码用 `pathlib`、`Path.as_posix()` 生成 SQLAlchemy URL、`safe_component()` 处理文件名；外部程序调用使用 `subprocess` 参数数组 + `shell=False`（本项目核心逻辑不依赖外部程序，Galaxy 走 HTTP API，PDF 用纯 Python 库）。
 9. **外部服务检查**：`GET /api/config` 查看 LLM/Galaxy 配置状态；`GET /api/health` 检查服务；PyDESeq2 用 `python -c "import pydeseq2; print(pydeseq2.__version__)"`；PubMed 用 `python scripts/verify_external_apis.py`；Galaxy 连接由 `check_galaxy_connection` 工具验证。
@@ -414,7 +414,7 @@ cd F:\bioagent
 | 项目 | 状态 |
 | --- | --- |
 | 本地 Count Matrix → PyDESeq2 → 图表 → 富集 → PubMed → Reviewer → 报告 | 已实现并实际运行验证 |
-| LLM 真实 model tool calling | 已实跑验证两个模型：ChatAnywhere `gpt-6-luna`（完整路径 B 一次通过、全程 0 工具失败、Reviewer 0 issues）与 SiliconFlow `zai-org/GLM-5.3-Flash`（完成、2 次工具失败后重试成功）。模型驱动必须保留参数 grounding、轮级降级与阶段护栏；换用其他模型需重新验证 |
+| LLM 真实 model tool calling | 已实跑验证三个模型：ChatAnywhere `gpt-6-luna`（完整路径 B 一次通过、全程 0 工具失败）与 SCNet 免费 `SCNet-Max`（完成、8 条真实 PubMed、`llm_summaries_used=true`）与 SiliconFlow `zai-org/GLM-5.3-Flash`（完成、2 次工具失败后重试成功）。模型驱动必须保留参数 grounding、轮级降级与阶段护栏；换用其他模型需重新验证 |
 | Galaxy 真实 FASTQ 上游运行 | 仓库不含凭据，clone 后默认 `CONFIG_REQUIRED`。本机已配置 `https://usegalaxy.org` 并验证连接（Galaxy 26.2）、导入双端/单端 v1.8 工作流、校验输入与工具版本；**真实 FASTQ 上传与远程执行仍未进行**，需用户上传数据、提供参考基因组/GTF 并单独授权。未用模拟记录冒充 |
 | Salmon → tximport 等价转换 | **明确不支持**，未经验证不自动转换 |
 | g:Profiler / Reactome / PubMed | 真实 API 调用已实现；网络不可用时如实降级，测试标记 `network` |
