@@ -37,7 +37,7 @@ def main() -> None:
           f"galaxy={cfg['galaxy_workflow_status']}, tools={cfg['tool_count']}")
 
     project = req("POST", "/projects", json={
-        "name": "Demo · Drug-treated RNA-seq", "description": "Interview demonstration",
+        "name": "演示 · 药物处理 RNA-seq 实验", "description": "面试演示项目",
         "organism": "Homo sapiens"})
     pid = project["id"]
     print(f"Project: {pid}")
@@ -56,7 +56,7 @@ def main() -> None:
         print(f"Uploaded {filename}: sha256={r.json()['sha256'][:16]}…")
 
     task = req("POST", "/tasks", json={
-        "project_id": pid, "task_name": "Drug treatment differential expression",
+        "project_id": pid, "task_name": "药物处理差异表达分析",
         "research_question": QUESTION,
         "analysis_config": {"declared_data_type": "raw_counts",
                             "user_confirmed_raw_counts": True,

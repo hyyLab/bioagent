@@ -5,14 +5,32 @@ type Page = 'dashboard' | 'projects' | 'workspace' | 'trace' | 'results' | 'evid
 type Rec = Record<string, any>
 
 const PAGES: { id: Page; label: string; hint: string }[] = [
-  { id: 'dashboard', label: 'Dashboard', hint: '总览' },
-  { id: 'projects', label: 'Projects', hint: '项目与数据' },
-  { id: 'workspace', label: 'Research Workspace', hint: '研究工作台' },
-  { id: 'trace', label: 'Agent Trace', hint: '执行追踪' },
-  { id: 'results', label: 'Analysis Results', hint: '分析结果' },
-  { id: 'evidence', label: 'Evidence Center', hint: '文献证据' },
-  { id: 'reports', label: 'Reports', hint: '科研报告' },
+  { id: 'dashboard', label: '总览', hint: '工作台概况' },
+  { id: 'projects', label: '项目管理', hint: '项目与数据' },
+  { id: 'workspace', label: '研究工作台', hint: '任务提交与方案确认' },
+  { id: 'trace', label: 'Agent 执行追踪', hint: '工具调用与任务交接' },
+  { id: 'results', label: '分析结果', hint: '统计与图表' },
+  { id: 'evidence', label: '文献证据', hint: 'PubMed 证据中心' },
+  { id: 'reports', label: '科研报告', hint: '报告与执行日志' },
 ]
+
+const PLOT_LABELS: Record<string, string> = {
+  library_size_plot: '文库大小', expression_distribution_plot: '表达分布',
+  pca_plot: 'PCA 主成分分析', volcano_plot: '火山图',
+  sample_correlation_heatmap: '样本相关性热图', sample_distance_heatmap: '样本距离热图',
+  differential_gene_heatmap: '差异基因热图',
+}
+const plotLabel = (n: string) => PLOT_LABELS[n] || n
+
+const REPORT_LABELS: Record<string, string> = {
+  markdown: 'Markdown 报告', html: 'HTML 报告', pdf: 'PDF 报告',
+}
+
+const TASK_LABELS: Record<string, string> = {
+  quality_control: '数据质控', differential_expression: '差异表达分析',
+  pathway_enrichment: '通路富集分析', literature_research: '文献证据检索',
+}
+const taskLabel = (k: string) => TASK_LABELS[k] || k
 
 function usePolled<T>(key: string, loader: () => Promise<T>, ms = 2500, enabled = true) {
   const [data, setData] = useState<T | null>(null)
@@ -64,7 +82,7 @@ function Picker({ label, value, items, placeholder, onSelect }: {
       <span className="picker-arrow">▾</span>
     </button>
     {open && <div className="picker-menu">
-      {items.length === 0 && <div className="picker-empty">暂无可选项，请先在 Projects 创建</div>}
+      {items.length === 0 && <div className="picker-empty">暂无可选项，请先在「项目管理」创建</div>}
       {items.map(i => <button type="button" key={i.id}
         className={`picker-item ${i.id === value ? 'selected' : ''}`}
         onClick={() => { onSelect(i.id); setOpen(false) }}>
@@ -80,7 +98,7 @@ function statusTag(s: string) {
   const cls = /fail|error|block|cancel|reject|needs_attention/.test(v) ? 'danger'
     : /success|complete|pass|approved|ok/.test(v) ? 'ok'
       : /wait|pending|running|queued|required|warning/.test(v) ? 'warn' : 'grey'
-  return <span className={`tag ${cls}`}>{s || 'unknown'}</span>
+  return <span className={`tag ${cls}`}>{s || '未知'}</span>
 }
 
 function KV({ items }: { items: [string, any][] }) {
@@ -105,10 +123,10 @@ function Dashboard({ config, onOpen }: { config: Rec | null; onOpen: (p: Page, i
     <ErrorBox text={error} />
     <div className="grid cols-4">
       {[
-        ['Projects', data?.n_projects ?? 0, '科研项目'],
-        ['Research tasks', data?.n_tasks ?? 0, '研究任务'],
-        ['Running', data?.n_running ?? 0, '运行中'],
-        ['Completed', data?.n_completed ?? 0, '已完成'],
+        ['科研项目', data?.n_projects ?? 0, '项目总数'],
+        ['研究任务', data?.n_tasks ?? 0, '任务总数'],
+        ['运行中', data?.n_running ?? 0, '进行中任务'],
+        ['已完成', data?.n_completed ?? 0, '已完成任务'],
       ].map(([label, value, sub]) => (
         <div className="card" key={String(label)}>
           <div className="stat">{value}</div>
@@ -118,7 +136,7 @@ function Dashboard({ config, onOpen }: { config: Rec | null; onOpen: (p: Page, i
     </div>
     <div className="grid cols-2" style={{ marginTop: 16 }}>
       <div className="card">
-        <h2>Recent research tasks</h2>
+        <h2>最近研究任务</h2>
         <ul className="list">
           {(data?.recent_tasks || []).map((t: Rec) => (
             <li key={t.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
@@ -127,11 +145,11 @@ function Dashboard({ config, onOpen }: { config: Rec | null; onOpen: (p: Page, i
               <span>{statusTag(t.task_status)}</span>
             </li>
           ))}
-          {!data?.recent_tasks?.length && <li className="muted">暂无任务，先在 Research Workspace 提交研究问题。</li>}
+          {!data?.recent_tasks?.length && <li className="muted">暂无任务，请先在「研究工作台」提交研究问题。</li>}
         </ul>
       </div>
       <div className="card">
-        <h2>Agent & service status</h2>
+        <h2>Agent 与服务状态</h2>
         <ul className="list">
           {Object.entries(data?.agent_status || {}).map(([name, s]: [string, any]) => (
             <li key={name} style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -140,13 +158,13 @@ function Dashboard({ config, onOpen }: { config: Rec | null; onOpen: (p: Page, i
             </li>
           ))}
         </ul>
-        <h3>Runtime configuration</h3>
+        <h3>运行时配置</h3>
         <KV items={[
-          ['LLM', llm ? `${config?.llm_model} (configured)` : '未配置 · 使用确定性 ReAct 策略'],
-          ['Galaxy', galaxy ? config?.galaxy_url : 'CONFIG_REQUIRED · FASTQ 上游未验证'],
-          ['NCBI email', config?.ncbi_email_configured ? 'configured' : '未设置（PubMed 可匿名但建议配置）'],
-          ['Tools', config?.tool_count ?? '—'],
-          ['Storage', config?.storage_root ?? '—'],
+          ['大语言模型', llm ? `${config?.llm_model} · 已配置` : '未配置 · 使用确定性 ReAct 策略'],
+          ['Galaxy 服务', galaxy ? config?.galaxy_url : '未配置（CONFIG_REQUIRED）· FASTQ 上游未验证'],
+          ['NCBI 邮箱', config?.ncbi_email_configured ? '已配置' : '未设置（PubMed 可匿名但建议配置）'],
+          ['工具数量', config?.tool_count ?? '—'],
+          ['存储目录', config?.storage_root ?? '—'],
         ]} />
         <div className="notice info">
           LLM 未配置时，系统仍执行真实工具调用并把 Observation 反馈给下一轮决策，
@@ -190,16 +208,16 @@ function Projects({ projectId, setProjectId, refreshProjects }: {
     {msg && <div className="notice ok">{msg}</div>}
     <div className="grid cols-2">
       <div className="card">
-        <h2>Create project</h2>
+        <h2>创建项目</h2>
         <label>项目名称</label>
-        <input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="Drug treatment RNA-seq" />
+        <input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="例如：药物处理 RNA-seq 实验" />
         <label>物种</label>
         <select value={organism} onChange={e => setOrganism(e.target.value)}>
           <option>Homo sapiens</option><option>Mus musculus</option><option>Rattus norvegicus</option>
           <option value="">未指定</option>
         </select>
         <div className="btn-row"><button className="btn" onClick={create} disabled={!name}>创建项目</button></div>
-        <h3>All projects</h3>
+        <h3>全部项目</h3>
         <ul className="list">
           {(projects || []).map(p => (
             <li key={p.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
@@ -216,22 +234,22 @@ function Projects({ projectId, setProjectId, refreshProjects }: {
         </ul>
       </div>
       <div className="card">
-        <h2>Upload data · {detail?.name || '未选择项目'}</h2>
-        <div className="card-sub">支持 gene-level raw count matrix、sample metadata、samplesheet、FASTQ(.gz)。文件按项目隔离并计算 SHA-256。</div>
+        <h2>上传数据 · {detail?.name || '未选择项目'}</h2>
+        <div className="card-sub">支持基因水平原始计数矩阵、样本信息表、样本清单、FASTQ(.gz)。文件按项目隔离并计算 SHA-256。</div>
         <label>选择文件</label>
         <input type="text" value={file?.name || ''} readOnly placeholder="使用下方文件选择器" />
         <input type="file" style={{ marginTop: 8, border: 'none', padding: 0 }}
           onChange={e => setFile(e.target.files?.[0] || null)} />
         <label>数据类型</label>
         <select value={kind} onChange={e => setKind(e.target.value)}>
-          <option value="COUNT_MATRIX">COUNT_MATRIX · gene-level counts</option>
-          <option value="METADATA">METADATA · sample/group/batch</option>
-          <option value="SAMPLESHEET">SAMPLESHEET · FASTQ 样本表</option>
+          <option value="COUNT_MATRIX">COUNT_MATRIX · 基因水平原始计数</option>
+          <option value="METADATA">METADATA · 样本 / 分组 / 批次</option>
+          <option value="SAMPLESHEET">SAMPLESHEET · FASTQ 样本清单</option>
           <option value="FASTQ">FASTQ · 原始测序数据</option>
-          <option value="OTHER">OTHER</option>
+          <option value="OTHER">OTHER · 其它</option>
         </select>
         <div className="btn-row"><button className="btn" onClick={doUpload} disabled={!file || !projectId}>上传</button></div>
-        <h3>Datasets</h3>
+        <h3>数据集</h3>
         <ul className="list">
           {(detail?.datasets || []).map((d: Rec) => (
             <li key={d.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
@@ -272,7 +290,7 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
   const submit = () => act(async () => {
     const r = await post<Rec>('/tasks', {
       project_id: projectId, research_question: question,
-      task_name: 'Drug treatment differential expression',
+      task_name: '药物处理差异表达分析',
       analysis_config: {
         padj_threshold: Number(padj), log2fc_threshold: Number(lfc),
         declared_data_type: dtype, user_confirmed_raw_counts: confirmedCounts,
@@ -288,8 +306,8 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
     <ErrorBox text={error || localErr} />
     <div className="grid workspace">
       <div className="card">
-        <h2>Research Assistant</h2>
-        <div className="card-sub">用自然语言描述研究目的；Supervisor 会调度 5 个专业 Agent 执行真实工具。</div>
+        <h2>研究助手</h2>
+        <div className="card-sub">用自然语言描述研究目的；Supervisor（主控）会调度 5 个专业 Agent 执行真实工具。</div>
         <label>研究任务</label>
         <textarea value={question} onChange={e => setQuestion(e.target.value)} />
         <div className="field-row">
@@ -298,23 +316,23 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
         </div>
         <label>声明的数据类型</label>
         <select value={dtype} onChange={e => setDtype(e.target.value)}>
-          <option value="raw_counts">raw_counts · gene-level 原始计数</option>
-          <option value="TPM">TPM · 归一化（将被阻止）</option>
-          <option value="FPKM">FPKM · 归一化（将被阻止）</option>
-          <option value="salmon_quant">Salmon quant.sf（将被阻止）</option>
+          <option value="raw_counts">raw_counts · 基因水平原始计数</option>
+          <option value="TPM">TPM · 归一化表达量（将被阻止）</option>
+          <option value="FPKM">FPKM · 归一化表达量（将被阻止）</option>
+          <option value="salmon_quant">Salmon quant.sf · 转录本定量（将被阻止）</option>
           <option value="">未声明</option>
         </select>
         <div className="checkbox-row"><input type="checkbox" checked={confirmedCounts}
           onChange={e => setConfirmedCounts(e.target.checked)} id="confirm-counts" />
-          <label htmlFor="confirm-counts" style={{ margin: 0 }}>我确认上传的是 gene-level raw count matrix（整数形式不足以证明，需明确确认）</label></div>
+          <label htmlFor="confirm-counts" style={{ margin: 0 }}>我确认上传的是基因水平原始计数矩阵（仅整数形式不足以证明，需明确确认）</label></div>
         <div className="btn-row"><button className="btn" onClick={submit} disabled={!projectId || busy}>提交研究任务</button>
-          <button className="btn ghost" onClick={() => setPage('trace')} disabled={!taskId}>查看 Agent Trace</button></div>
+          <button className="btn ghost" onClick={() => setPage('trace')} disabled={!taskId}>查看 Agent 执行追踪</button></div>
 
-        <h3>Conversation & approvals</h3>
+        <h3>对话与人工确认</h3>
         <div className="chat">
-          <div className="bubble user"><div className="who">User</div>{question}</div>
-          <div className="bubble agent"><div className="who">Supervisor Agent</div>
-            任务状态：{statusTag(task?.task_status || 'not started')} · 阶段 {task?.current_stage || '—'}<br />
+          <div className="bubble user"><div className="who">用户</div>{question}</div>
+          <div className="bubble agent"><div className="who">Supervisor · 主控 Agent</div>
+            任务状态：{statusTag(task?.task_status || '未开始')} · 阶段 {task?.current_stage || '—'}<br />
             {cp.current_agent && <>当前 Agent：<b>{cp.current_agent}</b><br /></>}
             {cp.pipeline_status && <>工作流状态：<b>{cp.pipeline_status}</b></>}
           </div>
@@ -327,14 +345,14 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
             {(cp.clarification_questions || []).map((q: string, i: number) => <div key={i}>• {q}</div>)}
           </div>}
           {plan.research_goal && <div className="bubble agent">
-            <div className="who">Research Planner · 研究方案</div>
+            <div className="who">Research Planner（研究规划）· 研究方案</div>
             <b>{plan.research_goal}</b><br />
             物种：{plan.organism || '未提供'} · 数据入口：{plan.data_input_type}<br />
             比较：{plan.comparison?.control || '?'} → {plan.comparison?.treatment || '?'}<br />
-            任务：{(plan.analysis_tasks || []).join(', ')}
+            分析任务：{(plan.analysis_tasks || []).map(taskLabel).join('、')}
           </div>}
           {review.verdict && <div className="bubble agent">
-            <div className="who">Scientific Reviewer · 审核结论</div>
+            <div className="who">Scientific Reviewer（科学审核）· 审核结论</div>
             {statusTag(review.verdict)} · {(review.issues || []).length} 条问题<br />
             {(review.limitations || []).slice(0, 3).map((l: string, i: number) => <div key={i}>• {l}</div>)}
           </div>}
@@ -370,14 +388,14 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
           </div>
         </div>}
         {task && !['queued', 'running'].includes(task.task_status) && <div className="notice info">
-          <b>结果审核</b>：可查看分析结果、证据与 Reviewer 意见，或追加研究问题继续检索。
+          <b>结果审核</b>：可查看分析结果、文献证据与科学审核意见，或追加研究问题继续检索。
           <div className="btn-row">
             <button className="btn ghost small" onClick={() => setPage('results')}>查看结果</button>
             <button className="btn ghost small" onClick={() => setPage('evidence')}>查看证据</button>
             <button className="btn ghost small" onClick={() => setPage('reports')}>查看报告</button>
             <button className="btn ghost small" onClick={() => act(() => post<Rec>('/tasks', {
               project_id: projectId, research_question: `${question}\n\n追加问题：请进一步检索与关键差异基因相关的文献证据。`,
-              task_name: 'Follow-up literature research', analysis_config: task.analysis_config || {},
+              task_name: '追加文献检索', analysis_config: task.analysis_config || {},
             }).then(r => setTaskId(r.id)))}>追加研究问题</button>
           </div>
         </div>}
@@ -388,45 +406,45 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
       </div>
 
       <div className="card">
-        <h2>Project & experiment</h2>
+        <h2>项目与实验信息</h2>
         <KV items={[
-          ['Project', project?.name || '未选择'],
-          ['Organism', project?.organism || '—'],
-          ['Task ID', taskId || '—'],
-          ['Task status', task?.task_status || '—'],
-          ['Current stage', task?.current_stage || '—'],
-          ['Checkpoint next', (cp.next_nodes || []).join(', ') || '—'],
-          ['Approval', cp.approval_status || '—'],
-          ['Events', cp.n_agent_events ?? 0],
-          ['Observations', cp.n_tool_observations ?? 0],
+          ['项目', project?.name || '未选择'],
+          ['物种', project?.organism || '—'],
+          ['任务 ID', taskId || '—'],
+          ['任务状态', task?.task_status || '—'],
+          ['当前阶段', task?.current_stage || '—'],
+          ['下一检查点', (cp.next_nodes || []).join(', ') || '—'],
+          ['审批状态', cp.approval_status || '—'],
+          ['事件数', cp.n_agent_events ?? 0],
+          ['观察数', cp.n_tool_observations ?? 0],
         ]} />
-        <h3>Datasets</h3>
+        <h3>数据集</h3>
         <ul className="list">
           {(project?.datasets || []).map((d: Rec) => <li key={d.id}>
             {d.file_name} <span className="tag">{d.kind}</span>
             <div className="muted mono">{d.sha256?.slice(0, 24)}…</div></li>)}
           {!project?.datasets?.length && <li className="muted">请先上传数据</li>}
         </ul>
-        <h3>Research plan</h3>
+        <h3>研究方案</h3>
         {plan.research_goal ? <KV items={[
-          ['Goal', plan.research_goal], ['Organism', plan.organism],
-          ['Experiment', plan.experiment_type], ['Data input', plan.data_input_type],
-          ['Control', plan.comparison?.control], ['Treatment', plan.comparison?.treatment],
-          ['Batch correction', String(plan.batch_correction)], ['Confirmed', String(plan.confirmed)],
+          ['研究目标', plan.research_goal], ['物种', plan.organism],
+          ['实验类型', plan.experiment_type], ['数据入口', plan.data_input_type],
+          ['对照组', plan.comparison?.control], ['处理组', plan.comparison?.treatment],
+          ['批次校正', String(plan.batch_correction)], ['方案已确认', String(plan.confirmed)],
         ]} /> : <div className="muted">尚未生成研究方案</div>}
-        <h3>Analysis & pipeline</h3>
+        <h3>分析与工作流</h3>
         <KV items={[
-          ['Pipeline', cp.pipeline_status || '—'],
-          ['Engine', cp.analysis_results?.engine || '—'],
-          ['Engine version', cp.analysis_results?.engine_version || '—'],
-          ['Genes tested', cp.analysis_results?.summary?.n_genes_tested ?? '—'],
-          ['Significant genes', cp.analysis_results?.summary?.n_significant ?? '—'],
-          ['Report', cp.report_path || '—'],
+          ['工作流状态', cp.pipeline_status || '—'],
+          ['分析引擎', cp.analysis_results?.engine || '—'],
+          ['引擎版本', cp.analysis_results?.engine_version || '—'],
+          ['检验基因数', cp.analysis_results?.summary?.n_genes_tested ?? '—'],
+          ['显著基因数', cp.analysis_results?.summary?.n_significant ?? '—'],
+          ['报告路径', cp.report_path || '—'],
         ]} />
-        <h3>Method rationale</h3>
+        <h3>方法选择理由</h3>
         <ul className="list">
           {Object.entries(plan.method_rationale || {}).map(([k, v]: [string, any]) =>
-            <li key={k}><b>{k}</b><div className="muted">{v}</div></li>)}
+            <li key={k}><b>{taskLabel(k)}</b><div className="muted">{v}</div></li>)}
           {!Object.keys(plan.method_rationale || {}).length && <li className="muted">—</li>}
         </ul>
       </div>
@@ -446,8 +464,8 @@ function Trace({ taskId }: { taskId: string }) {
     <ErrorBox text={error} />
     <div className="grid cols-2">
       <div className="card">
-        <h2>Agent roster & whitelists</h2>
-        <div className="card-sub">工具白名单来自后端注册表，LLM 无法调用白名单外的工具。</div>
+        <h2>Agent 清单与工具白名单</h2>
+        <div className="card-sub">工具白名单来自后端注册表，大语言模型无法调用白名单外的工具。</div>
         <ul className="list">
           {(agents?.agents || []).map((a: Rec) => <li key={a.name}>
             <b>{a.name}</b> {agents?.current_agent === a.name && <span className="tag ok">当前执行</span>}
@@ -456,23 +474,23 @@ function Trace({ taskId }: { taskId: string }) {
         </ul>
       </div>
       <div className="card">
-        <h2>Execution summary</h2>
+        <h2>执行统计</h2>
         <KV items={[
-          ['Current agent', agents?.current_agent || '—'],
-          ['Current stage', agents?.current_stage || '—'],
-          ['Total events', (events || []).length],
-          ['Tool calls', (events || []).filter(e => e.event_type === 'tool_call').length],
-          ['Observations', (events || []).filter(e => e.event_type === 'observation').length],
-          ['Handoffs', (events || []).filter(e => e.event_type === 'agent_handoff').length],
-          ['Human approvals', (events || []).filter(e => e.event_type === 'human_approval').length],
-          ['Failures', (events || []).filter(e => e.status === 'failed').length],
+          ['当前 Agent', agents?.current_agent || '—'],
+          ['当前阶段', agents?.current_stage || '—'],
+          ['事件总数', (events || []).length],
+          ['工具调用', (events || []).filter(e => e.event_type === 'tool_call').length],
+          ['观察结果', (events || []).filter(e => e.event_type === 'observation').length],
+          ['任务交接', (events || []).filter(e => e.event_type === 'agent_handoff').length],
+          ['人工确认', (events || []).filter(e => e.event_type === 'human_approval').length],
+          ['失败次数', (events || []).filter(e => e.status === 'failed').length],
         ]} />
         <div className="notice info">时间轴完全来自真实 Agent Event 记录；不展示模型内部思维链。</div>
       </div>
     </div>
     <div className="card" style={{ marginTop: 16 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <h2 style={{ margin: 0 }}>Agent Execution Trace</h2>
+        <h2 style={{ margin: 0 }}>Agent 执行追踪</h2>
         <select style={{ maxWidth: 260 }} value={filter} onChange={e => setFilter(e.target.value)}>
           <option value="all">全部 Agent</option>
           {PAGES && (agents?.agents || []).map((a: Rec) => <option key={a.name} value={a.name}>{a.name}</option>)}
@@ -490,11 +508,11 @@ function Trace({ taskId }: { taskId: string }) {
               <span className="muted mono">{e.duration_ms} ms · {e.timestamp}</span>
             </div>
             <div className="trace-body">
-              {e.event_type === 'observation' && <><b>Observation:</b> {JSON.stringify(e.output_summary?.observation || e.output_summary).slice(0, 400)}</>}
-              {e.event_type === 'decision' && <><b>Decision:</b> {e.output_summary?.rationale || e.output_summary?.action || '—'}</>}
-              {e.event_type === 'tool_call' && <><b>Input:</b> {JSON.stringify(e.input_summary?.arguments || {}).slice(0, 300)}</>}
-              {e.event_type === 'tool_result' && <><b>Result:</b> {e.output_summary?.error || `ok=${e.output_summary?.ok}`}</>}
-              {e.event_type === 'agent_handoff' && <><b>Handoff:</b> {JSON.stringify(e.input_summary || {})}</>}
+              {e.event_type === 'observation' && <><b>观察结果：</b> {JSON.stringify(e.output_summary?.observation || e.output_summary).slice(0, 400)}</>}
+              {e.event_type === 'decision' && <><b>决策依据：</b> {e.output_summary?.rationale || e.output_summary?.action || '—'}</>}
+              {e.event_type === 'tool_call' && <><b>调用参数：</b> {JSON.stringify(e.input_summary?.arguments || {}).slice(0, 300)}</>}
+              {e.event_type === 'tool_result' && <><b>执行结果：</b> {e.output_summary?.error || `ok=${e.output_summary?.ok}`}</>}
+              {e.event_type === 'agent_handoff' && <><b>交接信息：</b> {JSON.stringify(e.input_summary || {})}</>}
               {['agent_start', 'task_received', 'agent_completed', 'agent_failed', 'human_approval'].includes(e.event_type)
                 && JSON.stringify(e.output_summary || {}).slice(0, 300)}
             </div>
@@ -553,7 +571,16 @@ function Results({ taskId }: { taskId: string }) {
   const { data, error } = usePolled<Rec>(`results:${taskId}`,
     () => taskId ? get(`/tasks/${taskId}/results`) : Promise.resolve({} as Rec), 4000)
   const [tab, setTab] = useState('QC Overview')
-  const tabs = ['QC Overview', 'PCA', 'Volcano Plot', 'Heatmap', 'Differential Genes', 'GO Enrichment', 'Reactome Enrichment']
+  // Internal keys stay stable; only the visible labels are translated.
+  const TABS: { key: string; label: string }[] = [
+    { key: 'QC Overview', label: '质控概览' },
+    { key: 'PCA', label: 'PCA 主成分分析' },
+    { key: 'Volcano Plot', label: '火山图' },
+    { key: 'Heatmap', label: '热图' },
+    { key: 'Differential Genes', label: '差异基因' },
+    { key: 'GO Enrichment', label: 'GO 富集' },
+    { key: 'Reactome Enrichment', label: 'Reactome 富集' },
+  ]
   const plots = data?.plots?.plots || {}
   const meta = data?.analysis_metadata || {}
   const qc = data?.qc_report?.report || data?.qc_report || {}
@@ -564,19 +591,19 @@ function Results({ taskId }: { taskId: string }) {
     <ErrorBox text={error} />
     <div className="grid cols-2">
       <div className="card">
-        <h2>Analysis metadata</h2>
+        <h2>分析元数据</h2>
         <KV items={[
-          ['Engine', meta.engine || '—'], ['Version', meta.engine_version || '—'],
-          ['Disclosure', meta.engine_note || '—'],
-          ['Design', meta.design?.formula || '—'],
-          ['Genes tested', meta.summary?.n_genes_tested ?? '—'],
-          ['Significant', meta.summary?.n_significant ?? '—'],
-          ['Up / Down', `${meta.summary?.n_upregulated ?? '—'} / ${meta.summary?.n_downregulated ?? '—'}`],
-          ['Input SHA-256', meta.input?.sha256 || '—'],
+          ['分析引擎', meta.engine || '—'], ['引擎版本', meta.engine_version || '—'],
+          ['引擎声明', meta.engine_note || '—'],
+          ['设计公式', meta.design?.formula || '—'],
+          ['检验基因数', meta.summary?.n_genes_tested ?? '—'],
+          ['显著基因数', meta.summary?.n_significant ?? '—'],
+          ['上调 / 下调', `${meta.summary?.n_upregulated ?? '—'} / ${meta.summary?.n_downregulated ?? '—'}`],
+          ['输入 SHA-256', meta.input?.sha256 || '—'],
         ]} />
       </div>
       <div className="card">
-        <h2>QC verdict</h2>
+        <h2>质控结论</h2>
         <div>{statusTag(qc.status || 'unknown')}</div>
         <ul className="list" style={{ marginTop: 10 }}>
           {(qc.issues || []).slice(0, 8).map((i: Rec, k: number) => <li key={k}>
@@ -584,34 +611,34 @@ function Results({ taskId }: { taskId: string }) {
             <b>{i.code}</b> · {i.message}</li>)}
           {!qc.issues?.length && <li className="muted">无 QC 问题记录</li>}
         </ul>
-        <h3>Enrichment services</h3>
+        <h3>富集服务状态</h3>
         <div className="muted mono">{JSON.stringify(enrich.services || {})}</div>
       </div>
     </div>
     <div className="card" style={{ marginTop: 16 }}>
-      <div className="tabs">{tabs.map(t => <button key={t} className={`tab ${tab === t ? 'active' : ''}`}
-        onClick={() => setTab(t)}>{t}</button>)}</div>
+      <div className="tabs">{TABS.map(t => <button key={t.key} className={`tab ${tab === t.key ? 'active' : ''}`}
+        onClick={() => setTab(t.key)}>{t.label}</button>)}</div>
       {tab === 'QC Overview' && <>
         <div className="plot-grid">
           {['library_size_plot', 'expression_distribution_plot', 'sample_correlation_heatmap', 'sample_distance_heatmap'].map(n =>
-            <div className="plot-box" key={n}>{img(n) ? <img src={img(n)} alt={n} /> : <div className="empty">尚未生成 {n}</div>}
-              <div className="cap">{n} · 数据文件：{csv(n) ? <a href={csv(n)}>CSV</a> : '—'}</div></div>)}
+            <div className="plot-box" key={n}>{img(n) ? <img src={img(n)} alt={plotLabel(n)} /> : <div className="empty">尚未生成「{plotLabel(n)}」</div>}
+              <div className="cap">{plotLabel(n)} · 数据文件：{csv(n) ? <a href={csv(n)}>CSV</a> : '—'}</div></div>)}
         </div>
-        <h3>QC report</h3><pre className="json">{JSON.stringify(qc, null, 2).slice(0, 4000)}</pre>
+        <h3>质控报告</h3><pre className="json">{JSON.stringify(qc, null, 2).slice(0, 4000)}</pre>
       </>}
-      {tab === 'PCA' && <div className="plot-box">{img('pca_plot') ? <img src={img('pca_plot')} alt="PCA" /> : <div className="empty">尚未生成 PCA</div>}
+      {tab === 'PCA' && <div className="plot-box">{img('pca_plot') ? <img src={img('pca_plot')} alt="PCA 主成分分析" /> : <div className="empty">尚未生成「PCA 主成分分析」</div>}
         <div className="cap">坐标数据：{csv('pca_plot') ? <a href={csv('pca_plot')}>CSV</a> : '—'}</div></div>}
-      {tab === 'Volcano Plot' && <div className="plot-box">{img('volcano_plot') ? <img src={img('volcano_plot')} alt="Volcano" /> : <div className="empty">尚未生成 Volcano</div>}
+      {tab === 'Volcano Plot' && <div className="plot-box">{img('volcano_plot') ? <img src={img('volcano_plot')} alt="火山图" /> : <div className="empty">尚未生成「火山图」</div>}
         <div className="cap">绘图数据：{csv('volcano_plot') ? <a href={csv('volcano_plot')}>CSV</a> : '—'}</div></div>}
       {tab === 'Heatmap' && <div className="plot-grid">
         {['differential_gene_heatmap', 'sample_correlation_heatmap'].map(n => <div className="plot-box" key={n}>
-          {img(n) ? <img src={img(n)} alt={n} /> : <div className="empty">尚未生成 {n}</div>}
-          <div className="cap">{n} · {csv(n) ? <a href={csv(n)}>CSV</a> : '—'}</div></div>)}
+          {img(n) ? <img src={img(n)} alt={plotLabel(n)} /> : <div className="empty">尚未生成「{plotLabel(n)}」</div>}
+          <div className="cap">{plotLabel(n)} · {csv(n) ? <a href={csv(n)}>CSV</a> : '—'}</div></div>)}
       </div>}
       {tab === 'Differential Genes' && <ResultTable taskId={taskId} resultType="deseq2_results" />}
       {tab === 'GO Enrichment' && <ResultTable taskId={taskId} resultType="go_enrichment" />}
       {tab === 'Reactome Enrichment' && <ResultTable taskId={taskId} resultType="reactome_enrichment" />}
-      <h3>All result artifacts</h3>
+      <h3>全部结果文件</h3>
       <ul className="list">{(data?.artifacts || []).slice(0, 60).map((a: Rec) => <li key={a.id}>
         <a href={fileUrl(taskId, a.file_path)}>{a.result_type}</a>
         <span className="muted mono"> · {a.file_path}</span></li>)}
@@ -630,45 +657,45 @@ function Evidence({ taskId }: { taskId: string }) {
     <ErrorBox text={error} />
     <div className="grid cols-2">
       <div className="card">
-        <h2>Candidate genes & pathways</h2>
+        <h2>候选基因与通路</h2>
         <div className="card-sub">来自真实 PyDESeq2 结果与富集 API 的前 10 项。</div>
-        <h3>Genes</h3>
+        <h3>候选基因</h3>
         <div>{(data?.candidate_genes || []).map((g: string) => <span key={g} className="tag" style={{ marginRight: 6 }}>{g}</span>)}
           {!data?.candidate_genes?.length && <span className="muted">—</span>}</div>
-        <h3>Pathways</h3>
+        <h3>关键通路</h3>
         <ul className="list">{(data?.pathways || []).map((p: string, i: number) => <li key={i}>{p}</li>)}
           {!data?.pathways?.length && <li className="muted">—</li>}</ul>
-        <h3>Evidence summary</h3>
+        <h3>证据概览</h3>
         <KV items={[
-          ['PubMed records', lit.n_records ?? data?.n_records ?? 0],
-          ['Supporting PMIDs', (lit.supporting_pmids || []).join(', ') || '—'],
-          ['Contradictory PMIDs', (lit.contradictory_pmids || []).join(', ') || '—'],
-          ['LLM summaries', String(lit.llm_summaries_used ?? false)],
-          ['FTS index', lit.fts_index_path || '—'],
+          ['PubMed 记录数', lit.n_records ?? data?.n_records ?? 0],
+          ['支持性 PMID', (lit.supporting_pmids || []).join(', ') || '—'],
+          ['不一致 PMID', (lit.contradictory_pmids || []).join(', ') || '—'],
+          ['使用 LLM 摘要', String(lit.llm_summaries_used ?? false)],
+          ['全文索引', lit.fts_index_path || '—'],
         ]} />
       </div>
       <div className="card">
-        <h2>Limitations</h2>
+        <h2>局限性与注意事项</h2>
         <ul className="list">{(lit.limitations || []).map((l: string, i: number) => <li key={i}>• {l}</li>)}
           {!lit.limitations?.length && <li className="muted">尚未进行文献检索</li>}</ul>
         <div className="notice">一篇论文提到某个基因，不等于它证明了当前实验结果；相关性不能解释为因果。</div>
       </div>
     </div>
     <div className="card" style={{ marginTop: 16 }}>
-      <h2>Literature records ({data?.n_records || 0})</h2>
+      <h2>文献记录（{data?.n_records || 0} 条）</h2>
       {(data?.records || []).map((r: Rec) => {
         const m = r.metadata || {}
         return <div className="evidence-card" key={r.id}>
-          <h4>{r.title || '(no title)'}</h4>
+          <h4>{r.title || '（无标题）'}</h4>
           <div className="evidence-meta">
-            <span>PMID: <a href={r.source_url} target="_blank" rel="noreferrer">{r.source_id}</a></span>
-            <span>DOI: {m.doi || '—'}</span><span>Year: {m.year || '—'}</span>
+            <span>PMID：<a href={r.source_url} target="_blank" rel="noreferrer">{r.source_id}</a></span>
+            <span>DOI：{m.doi || '—'}</span><span>发表年份：{m.year || '—'}</span>
             <span>{statusTag(m.evidence_stance || 'neutral')}</span>
             <span className="tag grey">{(m.publication_types || []).slice(0, 3).join(', ')}</span>
-            <span>retrieved: {m.retrieved_at || '—'}</span>
+            <span>检索时间：{m.retrieved_at || '—'}</span>
           </div>
-          <div><b>Evidence summary:</b> {r.summary}</div>
-          <div className="abstract" style={{ marginTop: 8 }}><b>Abstract (real, from PubMed):</b> {(m.abstract || '').slice(0, 900)}</div>
+          <div><b>证据摘要：</b> {r.summary}</div>
+          <div className="abstract" style={{ marginTop: 8 }}><b>摘要（PubMed 真实数据）：</b> {(m.abstract || '').slice(0, 900)}</div>
         </div>
       })}
       {!data?.records?.length && <div className="empty">暂无文献记录。配置 NCBI_EMAIL 后重新运行任务可检索真实 PubMed 摘要。</div>}
@@ -688,23 +715,25 @@ function Reports({ taskId }: { taskId: string }) {
     <ErrorBox text={error} />
     <div className="grid cols-2">
       <div className="card">
-        <h2>Report files</h2>
+        <h2>报告文件</h2>
         <ul className="list">{(data?.files || []).map((f: Rec) => <li key={f.id}>
-          <a href={fileUrl(taskId, f.report_path)}>{f.report_type.toUpperCase()}</a>
+          <a href={fileUrl(taskId, f.report_path)}>
+            {REPORT_LABELS[f.report_type] || f.report_type}
+          </a>
           <span className="muted mono"> · {f.report_path}</span></li>)}
           {!data?.files?.length && <li className="muted">报告尚未生成</li>}
         </ul>
-        <h3>Analysis parameters</h3>
+        <h3>分析参数</h3>
         <pre className="json">{JSON.stringify(results?.analysis_metadata || {}, null, 2).slice(0, 4000)}</pre>
       </div>
       <div className="card">
-        <h2>Task execution log</h2>
+        <h2>任务执行日志</h2>
         <div className="muted">{logs?.n_lines || 0} 条结构化事件（已脱敏）</div>
         <pre className="json" style={{ maxHeight: 300 }}>{(logs?.lines || []).slice(-40).join('\n')}</pre>
       </div>
     </div>
     <div className="card" style={{ marginTop: 16 }}>
-      <h2>Markdown report</h2>
+      <h2>Markdown 报告正文</h2>
       <div className="report-view"><pre>{data?.markdown || '报告尚未生成。'}</pre></div>
     </div>
   </>
@@ -762,13 +791,13 @@ export default function App() {
     <nav className="sidebar">
       <div className="brand">
         <div className="brand-mark">BR</div>
-        <div><div className="brand-name">BioResearch Agent</div><div className="brand-sub">Multi-Agent RNA-seq workspace</div></div>
+        <div><div className="brand-name">BioResearch Agent</div><div className="brand-sub">多智能体 RNA-seq 科研工作台</div></div>
       </div>
       {PAGES.map(p => <button key={p.id} className={`nav-item ${page === p.id ? 'active' : ''}`}
         onClick={() => setPage(p.id)}>
         <span className="nav-icon">▪</span><span className="nav-label">{p.label}</span>
       </button>)}
-      <div className="sidebar-foot">ReAct · LangGraph · PyDESeq2<br />SQLite checkpoint · Windows 11 native</div>
+      <div className="sidebar-foot">ReAct · LangGraph · PyDESeq2<br />SQLite 检查点 · 原生 Windows 11</div>
     </nav>
     <div className="main">
       <header className="topbar">
@@ -783,9 +812,9 @@ export default function App() {
           <Picker label="任务" value={taskId} items={taskItems} placeholder="选择任务…"
             onSelect={id => setTaskId(id)} />
           {config && <span className={`tag ${config.llm_configured ? 'ok' : 'warn'}`}>
-            LLM {config.llm_configured ? 'configured' : 'deterministic'}</span>}
+            大语言模型 {config.llm_configured ? '已配置' : '确定性策略'}</span>}
           {config && <span className={`tag ${config.galaxy_configured ? 'ok' : 'grey'}`}>
-            Galaxy {config.galaxy_configured ? 'configured' : 'CONFIG_REQUIRED'}</span>}
+            Galaxy {config.galaxy_configured ? '已配置' : '未配置'}</span>}
         </div>
       </header>
       <div className="content">
@@ -793,7 +822,7 @@ export default function App() {
         {!taskId && page !== 'dashboard' && page !== 'projects' &&
           <div className="notice info">请先在顶部选择项目和任务；若列表为空，请先创建项目并上传数据。
             <button className="btn ghost small" style={{ marginLeft: 10 }}
-              onClick={() => setPage('projects')}>前往 Projects</button>
+              onClick={() => setPage('projects')}>前往项目管理</button>
           </div>}
         {page === 'dashboard' && <Dashboard config={config} onOpen={open} />}
         {page === 'projects' && <Projects projectId={projectId} setProjectId={setProjectId} refreshProjects={refreshProjects} />}

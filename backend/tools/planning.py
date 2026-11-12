@@ -100,11 +100,11 @@ def parse_research_request(args: ParseResearchRequestArgs, ctx: ToolContext) -> 
     if not tasks:
         tasks = ["quality_control"]
 
-    goal = "Identify differentially expressed genes"
+    goal = "识别差异表达基因"
     if "pathway_enrichment" in tasks:
-        goal += " and affected biological pathways"
+        goal += "及受影响的生物学通路"
     if "literature_research" in tasks:
-        goal += ", with literature evidence assessment"
+        goal += "，并评估相关文献证据"
 
     data_input_type = _detect_input_type(args.dataset_filenames)
     declared = args.declared_data_type.strip().lower()
@@ -147,10 +147,10 @@ def parse_research_request(args: ParseResearchRequestArgs, ctx: ToolContext) -> 
         questions.append("请提供参考基因组与注释版本，或确认使用 Galaxy 工作流已配置的标准参考资源。")
 
     rationale = {
-        "quality_control": "Parse and validate the matrix/samplesheet before any statistics; block non-count inputs.",
-        "differential_expression": "PyDESeq2 (Python re-implementation of DESeq2): Wald test with Benjamini-Hochberg correction on raw counts.",
-        "pathway_enrichment": "g:Profiler (GO:BP/MF/CC) and Reactome analysis service, using tested genes as background.",
-        "literature_research": "NCBI E-utilities PubMed search + local SQLite FTS5 retrieval over real abstracts.",
+        "quality_control": "统计前先解析并校验表达矩阵/样本清单；非原始计数输入一律阻断。",
+        "differential_expression": "PyDESeq2（DESeq2 的 Python 实现）：对原始计数执行 Wald 检验，并用 Benjamini-Hochberg 方法校正。",
+        "pathway_enrichment": "使用 g:Profiler（GO:BP/MF/CC）与 Reactome 分析服务，以进入检验的基因作为背景集合。",
+        "literature_research": "通过 NCBI E-utilities 检索 PubMed，并在真实摘要上用本地 SQLite FTS5 做检索。",
     }
 
     parsed = {
