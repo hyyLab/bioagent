@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { del, downloadCsv, fileUrl, get, post, upload } from './api'
 
 type Page = 'dashboard' | 'projects' | 'workspace' | 'trace' | 'results' | 'evidence' | 'reports'
@@ -14,11 +14,16 @@ const PAGES: { id: Page; label: string; hint: string }[] = [
   { id: 'reports', label: 'Reports', hint: '科研报告' },
 ]
 
-function usePolled<T>(key: string, loader: () => Promise<T>, ms = 2500) {
+function usePolled<T>(key: string, loader: () => Promise<T>, ms = 2500, enabled = true) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState('')
   const [tick, setTick] = useState(0)
   useEffect(() => {
+    if (!enabled) {
+      setData(null)
+      setError('')
+      return
+    }
     let alive = true
     const run = () => loader()
       .then(d => { if (alive) { setData(d); setError('') } })
@@ -26,8 +31,48 @@ function usePolled<T>(key: string, loader: () => Promise<T>, ms = 2500) {
     run()
     const id = ms > 0 ? setInterval(run, ms) : undefined
     return () => { alive = false; if (id) clearInterval(id) }
-  }, [key, ms, tick])
+  }, [key, ms, tick, enabled])
   return { data, error, refresh: () => setTick(t => t + 1) }
+}
+
+/** Custom dropdown: native <select> popups do not open in the embedded preview browser. */
+function Picker({ label, value, items, placeholder, onSelect }: {
+  label: string
+  value: string
+  items: { id: string; text: string; hint?: string }[]
+  placeholder: string
+  onSelect: (id: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [open])
+  const selected = items.find(i => i.id === value)
+  return <div className="picker" ref={ref}>
+    <button type="button" className={`picker-btn ${open ? 'open' : ''}`}
+      onClick={() => setOpen(o => !o)} aria-expanded={open}>
+      <span className="picker-label">{label}</span>
+      <span className={`picker-value ${selected ? '' : 'empty'}`}>
+        {selected?.text || placeholder}
+      </span>
+      <span className="picker-arrow">▾</span>
+    </button>
+    {open && <div className="picker-menu">
+      {items.length === 0 && <div className="picker-empty">暂无可选项，请先在 Projects 创建</div>}
+      {items.map(i => <button type="button" key={i.id}
+        className={`picker-item ${i.id === value ? 'selected' : ''}`}
+        onClick={() => { onSelect(i.id); setOpen(false) }}>
+        <span className="picker-item-text">{i.text}</span>
+        {i.hint && <span className="picker-item-hint">{i.hint}</span>}
+      </button>)}
+    </div>}
+  </div>
 }
 
 function statusTag(s: string) {
@@ -53,7 +98,7 @@ function ErrorBox({ text }: { text: string }) {
 
 // ---------------------------------------------------------------------------
 function Dashboard({ config, onOpen }: { config: Rec | null; onOpen: (p: Page, id?: string) => void }) {
-  const { data, error } = usePolled<Rec>('dashboard', () => get('/api/dashboard'), 4000)
+  const { data, error } = usePolled<Rec>('dashboard', () => get('/dashboard'), 4000)
   const llm = config?.llm_configured
   const galaxy = config?.galaxy_configured
   return <>
@@ -116,9 +161,9 @@ function Dashboard({ config, onOpen }: { config: Rec | null; onOpen: (p: Page, i
 function Projects({ projectId, setProjectId, refreshProjects }: {
   projectId: string; setProjectId: (v: string) => void; refreshProjects: () => void
 }) {
-  const { data: projects, error, refresh } = usePolled<Rec[]>('projects', () => get('/api/projects'), 6000)
+  const { data: projects, error, refresh } = usePolled<Rec[]>('projects', () => get('/projects'), 6000)
   const { data: detail } = usePolled<Rec>(`project:${projectId}`,
-    () => projectId ? get(`/api/projects/${projectId}`) : Promise.resolve({} as Rec), 6000)
+    () => projectId ? get(`/projects/${projectId}`) : Promise.resolve({} as Rec), 6000)
   const [name, setName] = useState('')
   const [organism, setOrganism] = useState('Homo sapiens')
   const [file, setFile] = useState<File | null>(null)
@@ -128,7 +173,7 @@ function Projects({ projectId, setProjectId, refreshProjects }: {
 
   const create = async () => {
     try {
-      const r = await post<Rec>('/api/projects', { name, description: '', organism })
+      const r = await post<Rec>('/projects', { name, description: '', organism })
       setProjectId(r.id); setName(''); refresh(); refreshProjects(); setMsg(`项目已创建：${r.id}`)
     } catch (e: any) { setErr(e.message) }
   }
@@ -162,7 +207,7 @@ function Projects({ projectId, setProjectId, refreshProjects }: {
               <span className="btn-row" style={{ margin: 0 }}>
                 <button className="btn ghost small" onClick={() => { setProjectId(p.id); refreshProjects() }}>选择</button>
                 <button className="btn ghost small" onClick={async () => {
-                  if (confirm(`删除项目 ${p.name} 及其数据？`)) { await del(`/api/projects/${p.id}`); refresh(); refreshProjects() }
+                  if (confirm(`删除项目 ${p.name} 及其数据？`)) { await del(`/projects/${p.id}`); refresh(); refreshProjects() }
                 }}>删除</button>
               </span>
             </li>
@@ -206,10 +251,10 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
   projectId: string; taskId: string; setTaskId: (v: string) => void; setPage: (p: Page) => void
 }) {
   const { data: task, error } = usePolled<Rec>(`task:${taskId}`,
-    () => taskId ? get(`/api/tasks/${taskId}`) : Promise.resolve(null as any), 2200)
+    () => taskId ? get(`/tasks/${taskId}`) : Promise.resolve(null as any), 2200)
   const { data: project } = usePolled<Rec>(`ws-project:${projectId}`,
-    () => projectId ? get(`/api/projects/${projectId}`) : Promise.resolve({} as Rec), 8000)
-  const { data: cfg } = usePolled<Rec>('config', () => get('/api/config'), 30000)
+    () => projectId ? get(`/projects/${projectId}`) : Promise.resolve({} as Rec), 8000)
+  const { data: cfg } = usePolled<Rec>('config', () => get('/config'), 30000)
   const [question, setQuestion] = useState('我想研究某种药物对人类细胞基因表达的影响。我已经准备好了 RNA-seq 数据，请比较处理组和对照组的差异表达基因，分析受到影响的主要生物学通路，并检索相关文献，帮助我判断这些结果是否有生物学意义。')
   const [padj, setPadj] = useState('0.05')
   const [lfc, setLfc] = useState('1.0')
@@ -225,7 +270,7 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
     try { await fn() } catch (e: any) { setLocalErr(e.message) } finally { setBusy(false) }
   }
   const submit = () => act(async () => {
-    const r = await post<Rec>('/api/tasks', {
+    const r = await post<Rec>('/tasks', {
       project_id: projectId, research_question: question,
       task_name: 'Drug treatment differential expression',
       analysis_config: {
@@ -298,11 +343,11 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
         {task?.task_status === 'awaiting_plan_approval' && <div className="notice">
           <b>研究方案确认</b>：正式分析开始前请审核研究目的、物种、分组、比较方向与分析参数。
           <div className="btn-row">
-            <button className="btn" disabled={busy} onClick={() => act(() => post(`/api/tasks/${taskId}/approve`, {
+            <button className="btn" disabled={busy} onClick={() => act(() => post(`/tasks/${taskId}/approve`, {
               note, overrides: { padj_threshold: Number(padj), log2fc_threshold: Number(lfc) }
             }))}>确认并开始分析</button>
             <button className="btn ghost danger" disabled={busy}
-              onClick={() => act(() => post(`/api/tasks/${taskId}/reject`, { note }))}>拒绝</button>
+              onClick={() => act(() => post(`/tasks/${taskId}/reject`, { note }))}>拒绝</button>
           </div>
           <input type="text" style={{ marginTop: 8 }} value={note} onChange={e => setNote(e.target.value)} placeholder="审批备注（可选）" />
         </div>}
@@ -313,15 +358,15 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
           <div className="btn-row"><button className="btn" disabled={busy} onClick={() => act(async () => {
             let parsed: Rec = {}
             try { parsed = answers.trim() ? JSON.parse(answers) : {} } catch { throw new Error('请输入合法 JSON') }
-            await post(`/api/tasks/${taskId}/provide-input`, { answers: parsed })
+            await post(`/tasks/${taskId}/provide-input`, { answers: parsed })
           })}>提交补充信息</button></div>
         </div>}
         {task?.task_status === 'awaiting_upload_authorization' && <div className="notice danger">
           <b>FASTQ 外部上传授权</b>：原始测序数据将发送到 <span className="mono">{cfg?.galaxy_url || '（未配置 Galaxy URL）'}</span>。
           未获明确授权前系统不会上传任何 FASTQ。
           <div className="btn-row">
-            <button className="btn" disabled={busy} onClick={() => act(() => post(`/api/tasks/${taskId}/authorize-upload`, { confirm: true, note }))}>我明确授权上传</button>
-            <button className="btn ghost" disabled={busy} onClick={() => act(() => post(`/api/tasks/${taskId}/authorize-upload`, { confirm: false, note: '拒绝上传' }))}>拒绝上传并停止</button>
+            <button className="btn" disabled={busy} onClick={() => act(() => post(`/tasks/${taskId}/authorize-upload`, { confirm: true, note }))}>我明确授权上传</button>
+            <button className="btn ghost" disabled={busy} onClick={() => act(() => post(`/tasks/${taskId}/authorize-upload`, { confirm: false, note: '拒绝上传' }))}>拒绝上传并停止</button>
           </div>
         </div>}
         {task && !['queued', 'running'].includes(task.task_status) && <div className="notice info">
@@ -330,7 +375,7 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
             <button className="btn ghost small" onClick={() => setPage('results')}>查看结果</button>
             <button className="btn ghost small" onClick={() => setPage('evidence')}>查看证据</button>
             <button className="btn ghost small" onClick={() => setPage('reports')}>查看报告</button>
-            <button className="btn ghost small" onClick={() => act(() => post<Rec>('/api/tasks', {
+            <button className="btn ghost small" onClick={() => act(() => post<Rec>('/tasks', {
               project_id: projectId, research_question: `${question}\n\n追加问题：请进一步检索与关键差异基因相关的文献证据。`,
               task_name: 'Follow-up literature research', analysis_config: task.analysis_config || {},
             }).then(r => setTaskId(r.id)))}>追加研究问题</button>
@@ -338,7 +383,7 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
         </div>}
         <div className="btn-row">
           <button className="btn ghost small" disabled={!taskId || busy}
-            onClick={() => act(() => post(`/api/tasks/${taskId}/cancel`, {}))}>取消任务</button>
+            onClick={() => act(() => post(`/tasks/${taskId}/cancel`, {}))}>取消任务</button>
         </div>
       </div>
 
@@ -392,9 +437,9 @@ function Workspace({ projectId, taskId, setTaskId, setPage }: {
 // ---------------------------------------------------------------------------
 function Trace({ taskId }: { taskId: string }) {
   const { data: events, error } = usePolled<Rec[]>(`events:${taskId}`,
-    () => taskId ? get(`/api/tasks/${taskId}/events?limit=1000`) : Promise.resolve([] as Rec[]), 1800)
+    () => taskId ? get(`/tasks/${taskId}/events?limit=1000`) : Promise.resolve([] as Rec[]), 1800)
   const { data: agents } = usePolled<Rec>(`agents:${taskId}`,
-    () => taskId ? get(`/api/tasks/${taskId}/agents`) : Promise.resolve({} as Rec), 5000)
+    () => taskId ? get(`/tasks/${taskId}/agents`) : Promise.resolve({} as Rec), 5000)
   const [filter, setFilter] = useState('all')
   const shown = (events || []).filter(e => filter === 'all' || e.agent_name === filter)
   return <>
@@ -469,7 +514,7 @@ function ResultTable({ taskId, resultType }: { taskId: string; resultType: strin
   const [sort, setSort] = useState('')
   const key = `table:${taskId}:${resultType}:${search}:${limit}:${offset}`
   const { data, error } = usePolled<Rec>(key, () =>
-    get(`/api/tasks/${taskId}/table?result_type=${encodeURIComponent(resultType)}&limit=${limit}&offset=${offset}&search=${encodeURIComponent(search)}`), 0)
+    get(`/tasks/${taskId}/table?result_type=${encodeURIComponent(resultType)}&limit=${limit}&offset=${offset}&search=${encodeURIComponent(search)}`), 0, !!taskId)
   let rows: Rec[] = data?.rows || []
   if (sort && rows.length) {
     rows = [...rows].sort((a, b) => {
@@ -506,14 +551,15 @@ function ResultTable({ taskId, resultType }: { taskId: string; resultType: strin
 
 function Results({ taskId }: { taskId: string }) {
   const { data, error } = usePolled<Rec>(`results:${taskId}`,
-    () => taskId ? get(`/api/tasks/${taskId}/results`) : Promise.resolve({} as Rec), 4000)
+    () => taskId ? get(`/tasks/${taskId}/results`) : Promise.resolve({} as Rec), 4000)
   const [tab, setTab] = useState('QC Overview')
   const tabs = ['QC Overview', 'PCA', 'Volcano Plot', 'Heatmap', 'Differential Genes', 'GO Enrichment', 'Reactome Enrichment']
   const plots = data?.plots?.plots || {}
   const meta = data?.analysis_metadata || {}
   const qc = data?.qc_report?.report || data?.qc_report || {}
   const enrich = data?.enrichment_summary || {}
-  const img = (name: string) => plots[name]?.png ? fileUrl(taskId, plots[name].png) : ''
+  const img = (name: string) => taskId && plots[name]?.png ? fileUrl(taskId, plots[name].png) : ''
+  const csv = (name: string) => taskId && plots[name]?.csv ? fileUrl(taskId, plots[name].csv) : ''
   return <>
     <ErrorBox text={error} />
     <div className="grid cols-2">
@@ -549,18 +595,18 @@ function Results({ taskId }: { taskId: string }) {
         <div className="plot-grid">
           {['library_size_plot', 'expression_distribution_plot', 'sample_correlation_heatmap', 'sample_distance_heatmap'].map(n =>
             <div className="plot-box" key={n}>{img(n) ? <img src={img(n)} alt={n} /> : <div className="empty">尚未生成 {n}</div>}
-              <div className="cap">{n} · 数据文件：{plots[n]?.csv ? <a href={fileUrl(taskId, plots[n].csv)}>CSV</a> : '—'}</div></div>)}
+              <div className="cap">{n} · 数据文件：{csv(n) ? <a href={csv(n)}>CSV</a> : '—'}</div></div>)}
         </div>
         <h3>QC report</h3><pre className="json">{JSON.stringify(qc, null, 2).slice(0, 4000)}</pre>
       </>}
       {tab === 'PCA' && <div className="plot-box">{img('pca_plot') ? <img src={img('pca_plot')} alt="PCA" /> : <div className="empty">尚未生成 PCA</div>}
-        <div className="cap">坐标数据：<a href={fileUrl(taskId, plots.pca_plot?.csv || '')}>CSV</a></div></div>}
+        <div className="cap">坐标数据：{csv('pca_plot') ? <a href={csv('pca_plot')}>CSV</a> : '—'}</div></div>}
       {tab === 'Volcano Plot' && <div className="plot-box">{img('volcano_plot') ? <img src={img('volcano_plot')} alt="Volcano" /> : <div className="empty">尚未生成 Volcano</div>}
-        <div className="cap">绘图数据：<a href={fileUrl(taskId, plots.volcano_plot?.csv || '')}>CSV</a></div></div>}
+        <div className="cap">绘图数据：{csv('volcano_plot') ? <a href={csv('volcano_plot')}>CSV</a> : '—'}</div></div>}
       {tab === 'Heatmap' && <div className="plot-grid">
         {['differential_gene_heatmap', 'sample_correlation_heatmap'].map(n => <div className="plot-box" key={n}>
           {img(n) ? <img src={img(n)} alt={n} /> : <div className="empty">尚未生成 {n}</div>}
-          <div className="cap">{n} · <a href={fileUrl(taskId, plots[n]?.csv || '')}>CSV</a></div></div>)}
+          <div className="cap">{n} · {csv(n) ? <a href={csv(n)}>CSV</a> : '—'}</div></div>)}
       </div>}
       {tab === 'Differential Genes' && <ResultTable taskId={taskId} resultType="deseq2_results" />}
       {tab === 'GO Enrichment' && <ResultTable taskId={taskId} resultType="go_enrichment" />}
@@ -578,7 +624,7 @@ function Results({ taskId }: { taskId: string }) {
 // ---------------------------------------------------------------------------
 function Evidence({ taskId }: { taskId: string }) {
   const { data, error } = usePolled<Rec>(`evidence:${taskId}`,
-    () => taskId ? get(`/api/tasks/${taskId}/evidence`) : Promise.resolve({} as Rec), 6000)
+    () => taskId ? get(`/tasks/${taskId}/evidence`) : Promise.resolve({} as Rec), 6000)
   const lit = data?.literature_evidence || {}
   return <>
     <ErrorBox text={error} />
@@ -633,11 +679,11 @@ function Evidence({ taskId }: { taskId: string }) {
 // ---------------------------------------------------------------------------
 function Reports({ taskId }: { taskId: string }) {
   const { data, error } = usePolled<Rec>(`report:${taskId}`,
-    () => taskId ? get(`/api/tasks/${taskId}/report`) : Promise.resolve({} as Rec), 6000)
+    () => taskId ? get(`/tasks/${taskId}/report`) : Promise.resolve({} as Rec), 6000)
   const { data: logs } = usePolled<Rec>(`logs:${taskId}`,
-    () => taskId ? get(`/api/tasks/${taskId}/logs`) : Promise.resolve({} as Rec), 10000)
+    () => taskId ? get(`/tasks/${taskId}/logs`) : Promise.resolve({} as Rec), 10000)
   const { data: results } = usePolled<Rec>(`report-results:${taskId}`,
-    () => taskId ? get(`/api/tasks/${taskId}/results`) : Promise.resolve({} as Rec), 20000)
+    () => taskId ? get(`/tasks/${taskId}/results`) : Promise.resolve({} as Rec), 20000)
   return <>
     <ErrorBox text={error} />
     <div className="grid cols-2">
@@ -672,18 +718,33 @@ export default function App() {
   const [projects, setProjects] = useState<Rec[]>([])
   const [tasks, setTasks] = useState<Rec[]>([])
   const [config, setConfig] = useState<Rec | null>(null)
+  const [loadError, setLoadError] = useState('')
   const [tick, setTick] = useState(0)
 
   useEffect(() => { localStorage.setItem('br_project', projectId) }, [projectId])
   useEffect(() => { localStorage.setItem('br_task', taskId) }, [taskId])
   useEffect(() => {
-    get<Rec[]>('/api/projects').then(setProjects).catch(() => setProjects([]))
-    get<Rec[]>('/api/tasks').then(setTasks).catch(() => setTasks([]))
-    get<Rec>('/api/config').then(setConfig).catch(() => setConfig(null))
-  }, [tick, taskId])
+    let alive = true
+    Promise.all([
+      get<Rec[]>('/projects'),
+      get<Rec[]>('/tasks'),
+      get<Rec>('/config').catch(() => null),
+    ]).then(([ps, ts, cfg]) => {
+      if (!alive) return
+      setProjects(ps)
+      setTasks(ts)
+      setConfig(cfg)
+      setLoadError('')
+      // Auto-select existing data so the workbench is usable on first open.
+      setProjectId(prev => (prev && ps.some(p => p.id === prev))
+        ? prev : (ts.length ? ts[0].project_id : (ps[0]?.id || '')))
+      setTaskId(prev => (prev && ts.some(t => t.id === prev)) ? prev : (ts[0]?.id || ''))
+    }).catch(e => { if (alive) setLoadError(String(e?.message || e)) })
+    return () => { alive = false }
+  }, [tick])
   useEffect(() => {
     const id = setInterval(() => {
-      get<Rec[]>('/api/tasks').then(setTasks).catch(() => undefined)
+      get<Rec[]>('/tasks').then(setTasks).catch(() => undefined)
     }, 6000)
     return () => clearInterval(id)
   }, [])
@@ -691,6 +752,11 @@ export default function App() {
   const open = (p: Page, id?: string) => { if (id) setTaskId(id); setPage(p) }
   const refreshProjects = () => setTick(t => t + 1)
   const current = PAGES.find(p => p.id === page)!
+  const projectItems = projects.map(p => ({
+    id: p.id, text: p.name, hint: `${p.n_datasets ?? 0} 文件 · ${p.n_tasks ?? 0} 任务`,
+  }))
+  const taskItems = tasks.filter(t => !projectId || t.project_id === projectId)
+    .map(t => ({ id: t.id, text: t.task_name || t.id, hint: t.task_status }))
 
   return <div className="app">
     <nav className="sidebar">
@@ -708,15 +774,14 @@ export default function App() {
       <header className="topbar">
         <h1>{current.label} <span className="muted">/ {current.hint}</span></h1>
         <div className="selectors">
-          <select value={projectId} onChange={e => { setProjectId(e.target.value); setTaskId('') }}>
-            <option value="">选择项目…</option>
-            {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-          <select value={taskId} onChange={e => setTaskId(e.target.value)}>
-            <option value="">选择任务…</option>
-            {tasks.filter(t => !projectId || t.project_id === projectId)
-              .map(t => <option key={t.id} value={t.id}>{(t.task_name || t.id)} · {t.task_status}</option>)}
-          </select>
+          <Picker label="项目" value={projectId} items={projectItems} placeholder="选择项目…"
+            onSelect={id => {
+              setProjectId(id)
+              const first = tasks.find(t => t.project_id === id)
+              setTaskId(first?.id || '')
+            }} />
+          <Picker label="任务" value={taskId} items={taskItems} placeholder="选择任务…"
+            onSelect={id => setTaskId(id)} />
           {config && <span className={`tag ${config.llm_configured ? 'ok' : 'warn'}`}>
             LLM {config.llm_configured ? 'configured' : 'deterministic'}</span>}
           {config && <span className={`tag ${config.galaxy_configured ? 'ok' : 'grey'}`}>
@@ -724,8 +789,12 @@ export default function App() {
         </div>
       </header>
       <div className="content">
-        {!projectId && page !== 'dashboard' && page !== 'projects' &&
-          <div className="notice">请先在顶部选择或创建一个项目。</div>}
+        {loadError && <div className="notice danger">无法加载后端数据：{loadError}。请确认后端已在 127.0.0.1:8000 运行。</div>}
+        {!taskId && page !== 'dashboard' && page !== 'projects' &&
+          <div className="notice info">请先在顶部选择项目和任务；若列表为空，请先创建项目并上传数据。
+            <button className="btn ghost small" style={{ marginLeft: 10 }}
+              onClick={() => setPage('projects')}>前往 Projects</button>
+          </div>}
         {page === 'dashboard' && <Dashboard config={config} onOpen={open} />}
         {page === 'projects' && <Projects projectId={projectId} setProjectId={setProjectId} refreshProjects={refreshProjects} />}
         {page === 'workspace' && <Workspace projectId={projectId} taskId={taskId} setTaskId={setTaskId} setPage={setPage} />}
