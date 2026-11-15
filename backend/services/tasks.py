@@ -268,11 +268,30 @@ def decide_approval(task_id: str, decision: str, note: str = "",
     return {"task_id": task_id, "decision": decision, "updates": updates}
 
 
+class InvalidTaskInterruptState(RuntimeError):
+    """Raised when a user action does not match the task's active interrupt."""
+
+
 def provide_input(task_id: str, answers: dict[str, Any]) -> dict[str, Any]:
+    # Fail closed before persisting answers or approvals. A provide-input request
+    # may only resume the graph when its matching interrupt is actually pending.
+    snapshot = get_runtime().snapshot(task_id)
+    pending = tuple(getattr(snapshot, "next", ()) or ())
+    if "await_user_input" not in pending:
+        raise InvalidTaskInterruptState(
+            f"Task {task_id} is not waiting for supplementary input; "
+            f"pending graph nodes: {list(pending) or ['none']}."
+        )
+
     with SessionLocal() as db:
         task = db.get(ResearchTask, task_id)
         if task is None:
             raise KeyError(task_id)
+        if task.task_status != "awaiting_user_input":
+            raise InvalidTaskInterruptState(
+                f"Task {task_id} has status {task.task_status!r}; "
+                "expected 'awaiting_user_input'."
+            )
         cfg = dict(task.analysis_config or {})
         cfg.update({k: v for k, v in answers.items() if k in {
             "declared_data_type", "user_confirmed_raw_counts", "organism", "control",
