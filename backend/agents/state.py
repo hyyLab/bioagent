@@ -88,6 +88,7 @@ class ResearchState(TypedDict, total=False):
     manager_reason: str
     manager_source: str
     manager_checkpoint: str
+    manager_stage_visits: dict[str, int]
 
     # Append-only channels
     agent_events: Annotated[list[dict[str, Any]], operator.add]
@@ -111,6 +112,7 @@ def initial_state(task_id: str, project_id: str, user_request: str,
         user_confirmed_raw_counts=user_confirmed_raw_counts,
         current_agent="SupervisorAgent", current_stage="created", current_phase="init",
         approval_status="not_requested", need_more_information=False,
-        clarification_questions=[], agent_events=[], execution_errors=[], tool_observations=[],
+        clarification_questions=[], manager_stage_visits={},
+        agent_events=[], execution_errors=[], tool_observations=[],
         validation_artifacts=[], pipeline_status="not_started", cancelled=False,
     )
