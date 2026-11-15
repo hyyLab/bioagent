@@ -83,6 +83,12 @@ class ResearchState(TypedDict, total=False):
     review_verdict: str
     cancelled: bool
 
+    # LLM-driven research-manager routing
+    manager_decision: str
+    manager_reason: str
+    manager_source: str
+    manager_checkpoint: str
+
     # Append-only channels
     agent_events: Annotated[list[dict[str, Any]], operator.add]
     execution_errors: Annotated[list[str], operator.add]
