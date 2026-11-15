@@ -92,9 +92,32 @@ def _compact(result: ToolResult) -> dict[str, Any]:
                           "analysis_tasks", "data_input_type", "missing_information",
                           "clarification_questions", "organism_gprofiler_id")}
     if "summary" in obs and isinstance(obs["summary"], dict):
-        obs["summary"] = {k: obs["summary"][k] for k in
-                          ("n_genes_tested", "n_significant", "n_upregulated", "n_downregulated")
-                          if k in obs["summary"]}
+        # Keep the compact DEG summary for PyDESeq2, but preserve the
+        # structured enrichment summary needed by the Supervisor/Manager.
+        if result.tool_name == "summarize_pathway_results":
+            summary_keys = (
+                "go_terms", "reactome_pathways", "top_pathways",
+                "database_versions", "services", "status",
+                "no_significant_terms", "per_service", "note",
+            )
+        else:
+            summary_keys = (
+                "n_genes_tested", "n_significant",
+                "n_upregulated", "n_downregulated",
+            )
+        compact_summary = {
+            k: obs["summary"][k]
+            for k in summary_keys
+            if k in obs["summary"]
+        }
+        if "top_pathways" in compact_summary and isinstance(compact_summary["top_pathways"], list):
+            compact_summary["top_pathways"] = compact_summary["top_pathways"][:8]
+        if "per_service" in compact_summary and isinstance(compact_summary["per_service"], dict):
+            compact_summary["per_service"] = {
+                k: compact_summary["per_service"][k]
+                for k in list(compact_summary["per_service"])[:8]
+            }
+        obs["summary"] = compact_summary
     return obs
 
 
