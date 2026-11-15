@@ -199,12 +199,21 @@ def _llm_manager_decision(state: ResearchState) -> tuple[str, str, str]:
                 f"Manager selected invalid stage {stage!r}; "
                 f"safe fallback: {fallback_reason}"
             ), "deterministic_invalid_llm_route"
-        # Never let the manager bypass the existing human approval gate for raw FASTQ egress.
-        if stage == "workflow_fastq" and not state.get("galaxy_authorization_id"):
-            if "upload_authorization" in allowed:
-                return "upload_authorization", (
-                    "FASTQ execution requires recorded user authorization before remote upload."
-                ), "deterministic_safety_override"
+        # Final semantic safety checks: the manager may choose a route, but it cannot
+        # contradict the observed input type or bypass the FASTQ consent gate.
+        is_fastq = bool(state.get("fastq_dataset_ids")) or \
+            (state.get("research_plan") or {}).get("data_input_type") == "FASTQ"
+        if stage == "workflow_fastq" and not is_fastq:
+            if "workflow_counts" in allowed:
+                return "workflow_counts", "Count-matrix input cannot be sent to the FASTQ workflow.", "deterministic_safety_override"
+        if stage == "workflow_counts" and is_fastq:
+            if not state.get("galaxy_authorization_id") and "upload_authorization" in allowed:
+                return "upload_authorization", "FASTQ input requires explicit remote-upload authorization.", "deterministic_safety_override"
+            if "workflow_fastq" in allowed:
+                return "workflow_fastq", "FASTQ input must use the Galaxy workflow.", "deterministic_safety_override"
+        if stage == "upload_authorization" and not is_fastq:
+            if "workflow_counts" in allowed:
+                return "workflow_counts", "Upload authorization is only applicable to FASTQ input.", "deterministic_safety_override"
         return stage, reason or "LLM-selected next research stage", "llm"
     except Exception as exc:  # noqa: BLE001
         fallback, reason = _deterministic_manager_decision(state)
