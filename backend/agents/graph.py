@@ -128,6 +128,7 @@ def _manager_context(state: ResearchState) -> dict[str, Any]:
         "literature_evidence": state.get("literature_evidence", {}),
         "review_result": state.get("review_result", {}),
         "review_verdict": state.get("review_verdict", ""),
+        "manager_stage_visits": state.get("manager_stage_visits", {}),
         "data_input_type": (state.get("research_plan") or {}).get("data_input_type", ""),
         "has_fastq": bool(state.get("fastq_dataset_ids")),
         "has_analysis_summary": bool((state.get("analysis_results") or {}).get("summary")),
@@ -231,10 +232,49 @@ def _llm_manager_decision(state: ResearchState) -> tuple[str, str, str]:
         return fallback, f"Manager LLM failed ({type(exc).__name__}); {reason}", "deterministic_llm_error"
 
 
+# A stage may be selected twice (initial execution + one retry). A third
+# selection is treated as a repeated macro-route and sent to recovery.
+MANAGER_STAGE_VISIT_LIMIT = 2
+MANAGER_TRACKED_STAGES = frozenset({
+    "workflow_fastq", "workflow_counts", "data_qc", "planner",
+    "biology_evidence_enrichment", "biology_evidence_literature",
+    "scientific_reviewer",
+})
+
+
+def _guard_manager_stage_repeat(
+    state: ResearchState, stage: str, reason: str, source: str,
+) -> tuple[str, str, str, dict[str, int]]:
+    visits = dict(state.get("manager_stage_visits") or {})
+    if stage not in MANAGER_TRACKED_STAGES:
+        return stage, reason, source, visits
+
+    try:
+        count = max(0, int(visits.get(stage, 0)))
+    except (TypeError, ValueError):
+        count = 0
+
+    if count >= MANAGER_STAGE_VISIT_LIMIT:
+        return (
+            "supervisor_recovery",
+            f"Repeated-stage guard: {stage!r} has already been selected "
+            f"{count} times; the visit limit is {MANAGER_STAGE_VISIT_LIMIT}. "
+            "Stop the repeated route and enter recovery.",
+            "deterministic_repeat_guard",
+            visits,
+        )
+
+    visits[stage] = count + 1
+    return stage, reason, source, visits
+
+
 def research_manager_node(state: ResearchState) -> dict[str, Any]:
     if state.get("cancelled"):
         raise GraphCancelled()
-    stage, reason, source = _llm_manager_decision(state)
+    requested_stage, reason, source = _llm_manager_decision(state)
+    stage, reason, source, stage_visits = _guard_manager_stage_repeat(
+        state, requested_stage, reason, source,
+    )
     db, ctx, rec = _ctx(state)
     try:
         rec.emit(
@@ -245,9 +285,12 @@ def research_manager_node(state: ResearchState) -> dict[str, Any]:
                 "current_phase": state.get("current_phase", ""),
             },
             output_summary={
+                "requested_stage": requested_stage,
                 "next_stage": stage,
                 "reason": reason,
                 "source": source,
+                "stage_visits": stage_visits,
+                "stage_visit_limit": MANAGER_STAGE_VISIT_LIMIT,
                 "allowed": sorted(MANAGER_ALLOWED.get(_manager_checkpoint(state), set())),
             },
             status="success",
@@ -259,15 +302,18 @@ def research_manager_node(state: ResearchState) -> dict[str, Any]:
         manager_decision=stage,
         manager_reason=reason,
         manager_source=source,
+        manager_stage_visits=stage_visits,
         current_agent=SUPERVISOR,
         agent_events=[{
             "agent": SUPERVISOR,
             "event_type": "manager_decision",
             "tool_name": "choose_next_stage",
             "status": "success",
+            "requested_route": requested_stage,
             "route": stage,
             "reason": reason,
             "source": source,
+            "stage_visits": stage_visits,
             "checkpoint": _manager_checkpoint(state),
         }],
     )
