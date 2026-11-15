@@ -72,7 +72,7 @@ MANAGER_TOOL_SCHEMA = [{
                 "stage": {
                     "type": "string",
                     "enum": [
-                        "workflow_fastq", "workflow_counts", "data_qc", "planner",
+                        "workflow_fastq", "workflow_counts", "upload_authorization", "data_qc", "planner",
                         "biology_evidence_enrichment", "biology_evidence_literature",
                         "scientific_reviewer", "report_generator", "supervisor_recovery",
                         "finish"
@@ -88,7 +88,7 @@ MANAGER_TOOL_SCHEMA = [{
 
 MANAGER_ALLOWED = {
     "after_approval": {
-        "workflow_fastq", "workflow_counts",
+        "workflow_counts", "upload_authorization",
     },
     "after_workflow": {
         "workflow_fastq", "workflow_counts", "data_qc", "planner",
@@ -140,7 +140,7 @@ def _deterministic_manager_decision(state: ResearchState) -> tuple[str, str]:
     if checkpoint == "after_approval":
         plan = state.get("research_plan") or {}
         if bool(state.get("fastq_dataset_ids")) or plan.get("data_input_type") == "FASTQ":
-            return "workflow_fastq", "Fallback: observed FASTQ input requires the Galaxy workflow."
+            return "upload_authorization", "Fallback: FASTQ requires explicit remote-upload authorization."
         return "workflow_counts", "Fallback: observed count-matrix input uses local PyDESeq2."
     if checkpoint == "after_workflow":
         if (state.get("analysis_results") or {}).get("summary"):
@@ -668,6 +668,7 @@ def build_state_graph() -> StateGraph:
     manager_targets = {
         "workflow_fastq": "workflow_fastq",
         "workflow_counts": "workflow_counts",
+        "upload_authorization": "upload_authorization",
         "data_qc": "data_qc",
         "planner": "planner",
         "biology_evidence_enrichment": "biology_evidence_enrichment",
