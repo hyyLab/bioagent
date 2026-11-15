@@ -91,7 +91,7 @@ MANAGER_ALLOWED = {
         "workflow_counts", "upload_authorization",
     },
     "after_workflow": {
-        "workflow_fastq", "workflow_counts", "data_qc", "planner",
+        "workflow_fastq", "workflow_counts", "upload_authorization", "data_qc", "planner",
         "biology_evidence_enrichment", "scientific_reviewer", "supervisor_recovery",
     },
     "after_enrichment": {
@@ -101,7 +101,7 @@ MANAGER_ALLOWED = {
         "scientific_reviewer", "supervisor_recovery",
     },
     "after_review": {
-        "workflow_fastq", "workflow_counts", "data_qc", "planner",
+        "workflow_fastq", "workflow_counts", "upload_authorization", "data_qc", "planner",
         "biology_evidence_enrichment", "biology_evidence_literature",
         "report_generator", "supervisor_recovery", "finish",
     },
@@ -199,6 +199,12 @@ def _llm_manager_decision(state: ResearchState) -> tuple[str, str, str]:
                 f"Manager selected invalid stage {stage!r}; "
                 f"safe fallback: {fallback_reason}"
             ), "deterministic_invalid_llm_route"
+        # Never let the manager bypass the existing human approval gate for raw FASTQ egress.
+        if stage == "workflow_fastq" and not state.get("galaxy_authorization_id"):
+            if "upload_authorization" in allowed:
+                return "upload_authorization", (
+                    "FASTQ execution requires recorded user authorization before remote upload."
+                ), "deterministic_safety_override"
         return stage, reason or "LLM-selected next research stage", "llm"
     except Exception as exc:  # noqa: BLE001
         fallback, reason = _deterministic_manager_decision(state)
