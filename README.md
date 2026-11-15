@@ -78,13 +78,14 @@ frontend (React)  ── /api ──>  FastAPI
 | `ScientificReviewerAgent` | 元数据、统计结果、富集结果、引用校验与审核结论 | 5 个校验工具 |
 | `ReportGenerator` | 确定性报告服务（非 Agent），从真实结果文件生成 Markdown/HTML/PDF | — |
 
-### Supervisor 的职责
+### Supervisor / Research Manager 的职责
 
-1. 依次调度 Planner → Data&QC → Workflow → Evidence → Reviewer。
-2. 按**观察到的数据类型**（不是用户措辞）路由：COUNT_MATRIX → 本地 PyDESeq2；FASTQ → Galaxy（且必须单独授权）。
-3. QC 发现阻断问题（TPM/FPKM/Salmon quant、重复不足、批次混杂、设计矩阵降秩、样本不匹配）时**停止统计推断**并向用户请求正确数据。
-4. 工具失败后按 Observation 决定重试一次或停止，绝不伪造执行记录。
-5. 维护共享 State、写入事件追踪、处理审批与取消、正常终止。
+1. Planner 与 Data&QC 保持确定性的科研安全前置检查；方案批准后，由 `Research Manager` 根据共享 State、真实 Observation 与审核结果动态选择下一宏观阶段。
+2. Manager 可以在有限白名单内选择继续分析、返回 QC、重新规划、进入证据阶段、进入 Reviewer、生成报告或进入恢复路径，而不是把 Planner → QC → Workflow → Evidence → Reviewer 全部写死。
+3. 按**观察到的数据类型**（不是用户措辞）路由：COUNT_MATRIX → 本地 PyDESeq2；FASTQ → Galaxy（且必须单独授权）。Manager 不能绕过 FASTQ 上传授权，也不能把 COUNT_MATRIX 路由到 FASTQ 工作流。
+4. QC 发现阻断问题（TPM/FPKM/Salmon quant、重复不足、批次混杂、设计矩阵降秩、样本不匹配）时**停止统计推断**并向用户请求正确数据。
+5. Manager 的 LLM 决策会经过允许路由、数据类型和人机审批护栏；LLM 不可用或输出非法决策时，使用确定性安全回退。
+6. 工具失败后依据 Observation 与当前 State 做有界恢复，绝不伪造执行记录；所有 Manager 决策写入事件追踪，便于面试演示和复盘。
 
 ---
 
@@ -120,7 +121,7 @@ User Task → Agent 收到任务 → 选择 Action → 白名单/Pydantic 校验
 - `SqliteSaver` checkpoint 库，`thread_id == task_id`，是 checkpoint 与业务库 `research_tasks` 的清晰关联。
 - 支持：方案确认前暂停、用户补充信息后继续、执行中途保存、后端重启后由 `WorkerManager.recover()` 恢复、工具失败后从节点恢复、取消任务、幂等拦截高成本任务。
 
-图结构（15 个节点）：
+图结构（增加 Research Manager 动态路由）：
 
 ```
 START → supervisor → planner ──(信息不足?)──> await_user_input ──┐
@@ -132,20 +133,30 @@ START → supervisor → planner ──(信息不足?)──> await_user_input �
                  human_approval (中断：方案确认)
                         │ approved
                         v
-                 data_type_routing ── FASTQ ──> upload_authorization (中断：上传授权)
-                        │                              │ approved
-                        │ counts                       v
-                        v                       workflow_fastq
-                 workflow_counts                       │
-                        └──────────┬───────────────────┘
-                                   v
-                 biology_evidence_enrichment → biology_evidence_literature
-                                   v
-                        scientific_reviewer ── fail ──> supervisor_recovery
-                                   │ pass                        │
-                                   v                            │
-                           report_generator → finish → END ←────┘
+                 Research Manager
+                        │
+          ┌─────────────┼──────────────┐
+          ↓             ↓              ↓
+      Workflow        Data QC        Planner
+          │             │              │
+          └─────────────┼──────────────┘
+                        ↓
+                 Research Manager
+                        │
+          ┌─────────────┼──────────────┐
+          ↓             ↓              ↓
+       Evidence      Reviewer       Recovery/Replan
+          │             │              │
+          └─────────────┼──────────────┘
+                        ↓
+                 Research Manager
+                        │
+                 report_generator
+                        ↓
+                      finish
 ```
+
+其中 Graph 仍然提供有限、可审计的节点白名单；**具体下一阶段由 Manager 在运行时决定**。
 
 ---
 
