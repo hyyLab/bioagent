@@ -6,6 +6,7 @@ the business DB (research_tasks / agent_events / pipeline_runs).
 """
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from pathlib import Path
@@ -206,6 +207,16 @@ def _llm_manager_decision(state: ResearchState) -> tuple[str, str, str]:
         if stage == "workflow_fastq" and not is_fastq:
             if "workflow_counts" in allowed:
                 return "workflow_counts", "Count-matrix input cannot be sent to the FASTQ workflow.", "deterministic_safety_override"
+        if stage == "workflow_fastq" and is_fastq and not state.get("galaxy_authorization_id"):
+            # Consent gate: raw FASTQ may only reach the remote workflow after the
+            # user explicitly authorized the upload at the human-approval interrupt.
+            if "upload_authorization" in allowed:
+                return ("upload_authorization",
+                        "FASTQ remote upload requires explicit user authorization before the workflow can run.",
+                        "deterministic_safety_override")
+            return ("supervisor_recovery",
+                    "FASTQ remote upload is not authorized and no authorization checkpoint is reachable here.",
+                    "deterministic_safety_override")
         if stage == "workflow_counts" and is_fastq:
             if not state.get("galaxy_authorization_id") and "upload_authorization" in allowed:
                 return "upload_authorization", "FASTQ input requires explicit remote-upload authorization.", "deterministic_safety_override"
@@ -651,6 +662,16 @@ def route_manager(state: ResearchState) -> str:
         "scientific_reviewer", "report_generator", "supervisor_recovery", "finish",
     }
     return route if route in allowed else "supervisor_recovery"
+
+
+def route_data_type(state: ResearchState) -> str:
+    plan = state.get("research_plan", {}) or {}
+    return "upload_authorization" if (state.get("fastq_dataset_ids") or
+                                      plan.get("data_input_type") == "FASTQ") else "workflow_counts"
+
+
+def route_upload_auth(state: ResearchState) -> str:
+    return "workflow_fastq" if state.get("galaxy_authorization_id") else "supervisor_recovery"
 
 
 def build_state_graph() -> StateGraph:
