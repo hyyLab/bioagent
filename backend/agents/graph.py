@@ -19,6 +19,7 @@ from backend.agents.constants import (
 )
 from backend.agents.prompts import PROMPTS
 from backend.agents.react import AgentDefinition, ReActRunner
+from backend.agents.llm import bind_tools, extract_tool_calls
 from backend.agents.state import ResearchState
 from backend.config import get_settings
 from backend.db.database import SessionLocal
@@ -53,6 +54,198 @@ AGENT_DEFS = {
     EVIDENCE: AgentDefinition(EVIDENCE, PROMPTS[EVIDENCE], max_tool_rounds=5),
     REVIEWER: AgentDefinition(REVIEWER, PROMPTS[REVIEWER], max_tool_rounds=5),
 }
+
+
+# ---------------------------------------------------------------------------
+# Research Manager: LLM-driven macro routing with deterministic safety bounds.
+# The manager does NOT execute tools. It only chooses the next specialist stage.
+# ---------------------------------------------------------------------------
+MANAGER_TOOL_SCHEMA = [{
+    "type": "function",
+    "function": {
+        "name": "choose_next_stage",
+        "description": "Choose the next research stage from the allowed options. "
+                       "Use only evidence present in the shared state and observations.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "stage": {
+                    "type": "string",
+                    "enum": [
+                        "workflow_fastq", "workflow_counts", "data_qc", "planner",
+                        "biology_evidence_enrichment", "biology_evidence_literature",
+                        "scientific_reviewer", "report_generator", "supervisor_recovery",
+                        "finish"
+                    ]
+                },
+                "reason": {"type": "string"}
+            },
+            "required": ["stage", "reason"],
+            "additionalProperties": False,
+        },
+    },
+}]
+
+MANAGER_ALLOWED = {
+    "after_approval": {
+        "workflow_fastq", "workflow_counts",
+    },
+    "after_workflow": {
+        "workflow_fastq", "workflow_counts", "data_qc", "planner",
+        "biology_evidence_enrichment", "scientific_reviewer", "supervisor_recovery",
+    },
+    "after_enrichment": {
+        "biology_evidence_literature", "scientific_reviewer", "supervisor_recovery",
+    },
+    "after_literature": {
+        "scientific_reviewer", "supervisor_recovery",
+    },
+    "after_review": {
+        "workflow_fastq", "workflow_counts", "data_qc", "planner",
+        "biology_evidence_enrichment", "biology_evidence_literature",
+        "report_generator", "supervisor_recovery", "finish",
+    },
+}
+
+
+def _manager_checkpoint(state: ResearchState) -> str:
+    return str(state.get("manager_checkpoint") or "")
+
+
+def _manager_context(state: ResearchState) -> dict[str, Any]:
+    observations = state.get("tool_observations", [])[-8:]
+    return {
+        "task": state.get("user_request", ""),
+        "checkpoint": _manager_checkpoint(state),
+        "current_stage": state.get("current_stage", ""),
+        "current_phase": state.get("current_phase", ""),
+        "research_plan": state.get("research_plan", {}),
+        "pipeline_status": state.get("pipeline_status", ""),
+        "qc_report": state.get("qc_report", {}),
+        "analysis_results": state.get("analysis_results", {}),
+        "enrichment_results": state.get("enrichment_results", {}),
+        "literature_evidence": state.get("literature_evidence", {}),
+        "review_result": state.get("review_result", {}),
+        "review_verdict": state.get("review_verdict", ""),
+        "data_input_type": (state.get("research_plan") or {}).get("data_input_type", ""),
+        "has_fastq": bool(state.get("fastq_dataset_ids")),
+        "has_analysis_summary": bool((state.get("analysis_results") or {}).get("summary")),
+        "observations": observations,
+    }
+
+
+def _deterministic_manager_decision(state: ResearchState) -> tuple[str, str]:
+    """Safe fallback when no LLM is configured or manager output is invalid."""
+    checkpoint = _manager_checkpoint(state)
+    if checkpoint == "after_approval":
+        plan = state.get("research_plan") or {}
+        if bool(state.get("fastq_dataset_ids")) or plan.get("data_input_type") == "FASTQ":
+            return "workflow_fastq", "Fallback: observed FASTQ input requires the Galaxy workflow."
+        return "workflow_counts", "Fallback: observed count-matrix input uses local PyDESeq2."
+    if checkpoint == "after_workflow":
+        if (state.get("analysis_results") or {}).get("summary"):
+            return "biology_evidence_enrichment", "Fallback: analysis results exist; continue to enrichment."
+        return "supervisor_recovery", "Fallback: workflow did not produce a usable analysis result."
+    if checkpoint == "after_enrichment":
+        return "biology_evidence_literature", "Fallback: enrichment completed; continue to literature evidence."
+    if checkpoint == "after_literature":
+        return "scientific_reviewer", "Fallback: evidence collection completed; run scientific review."
+    if checkpoint == "after_review":
+        if state.get("review_verdict") == "pass":
+            return "report_generator", "Fallback: scientific review passed; generate the report."
+        return "supervisor_recovery", "Fallback: review failed; stop rather than inventing a recovery."
+    return "supervisor_recovery", "Fallback: unknown manager checkpoint."
+
+
+def _llm_manager_decision(state: ResearchState) -> tuple[str, str, str]:
+    """Ask the real LLM to choose the next macro stage; return stage, reason, source."""
+    allowed = MANAGER_ALLOWED.get(_manager_checkpoint(state), set())
+    if not allowed:
+        stage, reason = _deterministic_manager_decision(state)
+        return stage, reason, "deterministic_invalid_checkpoint"
+
+    if _LLM is None:
+        stage, reason = _deterministic_manager_decision(state)
+        return stage, reason, "deterministic_no_llm"
+
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    context = _manager_context(state)
+    system = (
+        "You are the Research Manager of a biomedical research agent. "
+        "You choose the NEXT macro research stage; you do not perform analysis yourself. "
+        "Use the observed state, real tool observations and review findings. "
+        "Do not invent data or claim a stage completed unless the state contains evidence. "
+        "Prefer recovery or user-visible blocking over blindly continuing after a failure. "
+        f"At this checkpoint you may choose ONLY: {sorted(allowed)}. "
+        "Choose exactly one stage."
+    )
+    user = "Shared research state:\n" + json.dumps(context, default=str)[:7000]
+    try:
+        resp = bind_tools(_LLM, MANAGER_TOOL_SCHEMA).invoke([
+            SystemMessage(content=system),
+            HumanMessage(content=user),
+        ])
+        calls = extract_tool_calls(resp)
+        if not calls:
+            stage, reason = _deterministic_manager_decision(state)
+            return stage, reason, "deterministic_no_manager_call"
+        args = calls[0].get("args", {}) or {}
+        stage = str(args.get("stage", ""))
+        reason = str(args.get("reason", "")).strip()
+        if stage not in allowed:
+            fallback, fallback_reason = _deterministic_manager_decision(state)
+            return fallback, (
+                f"Manager selected invalid stage {stage!r}; "
+                f"safe fallback: {fallback_reason}"
+            ), "deterministic_invalid_llm_route"
+        return stage, reason or "LLM-selected next research stage", "llm"
+    except Exception as exc:  # noqa: BLE001
+        fallback, reason = _deterministic_manager_decision(state)
+        return fallback, f"Manager LLM failed ({type(exc).__name__}); {reason}", "deterministic_llm_error"
+
+
+def research_manager_node(state: ResearchState) -> dict[str, Any]:
+    if state.get("cancelled"):
+        raise GraphCancelled()
+    stage, reason, source = _llm_manager_decision(state)
+    db, ctx, rec = _ctx(state)
+    try:
+        rec.emit(
+            SUPERVISOR, "manager_decision",
+            input_summary={
+                "checkpoint": _manager_checkpoint(state),
+                "current_stage": state.get("current_stage", ""),
+                "current_phase": state.get("current_phase", ""),
+            },
+            output_summary={
+                "next_stage": stage,
+                "reason": reason,
+                "source": source,
+                "allowed": sorted(MANAGER_ALLOWED.get(_manager_checkpoint(state), set())),
+            },
+            status="success",
+        )
+    finally:
+        db.close()
+    return _delta(
+        state,
+        manager_decision=stage,
+        manager_reason=reason,
+        manager_source=source,
+        current_agent=SUPERVISOR,
+        agent_events=[{
+            "agent": SUPERVISOR,
+            "event_type": "manager_decision",
+            "tool_name": "choose_next_stage",
+            "status": "success",
+            "route": stage,
+            "reason": reason,
+            "source": source,
+            "checkpoint": _manager_checkpoint(state),
+        }],
+    )
+
 
 ARTIFACT_MAP = {
     "build_research_plan": "plan_artifact",
@@ -189,6 +382,7 @@ def _run_agent(state: ResearchState, agent_name: str, phase: str, stage: str) ->
         updates = _harvest(state, result)
         updates["current_agent"] = agent_name
         updates["current_stage"] = stage
+        updates["current_phase"] = phase
         updates["agent_events"] = updates.get("agent_events", []) + [
             {"agent": agent_name, "event_type": "agent_completed" if result.ok else "agent_failed",
              "tool_name": "", "status": "success" if result.ok else "failed",
@@ -291,6 +485,7 @@ def human_approval_node(state: ResearchState) -> dict[str, Any]:
         plan["requires_user_confirmation"] = False
     _sync_db(state, task_status="running" if approved else "rejected")
     return _delta(state, current_stage="plan_approval", research_plan=plan,
+                  manager_checkpoint="after_approval",
                   agent_events=[{"agent": SUPERVISOR, "event_type": "human_approval",
                                  "tool_name": "plan_approval",
                                  "status": state.get("approval_status", "pending")}])
@@ -342,23 +537,33 @@ def _workflow_node(state: ResearchState, phase: str) -> dict[str, Any]:
 
 
 def workflow_fastq_node(state: ResearchState) -> dict[str, Any]:
-    return _workflow_node(state, "fastq")
+    u = _workflow_node(state, "fastq")
+    u["manager_checkpoint"] = "after_workflow"
+    return u
 
 
 def workflow_counts_node(state: ResearchState) -> dict[str, Any]:
-    return _workflow_node(state, "counts")
+    u = _workflow_node(state, "counts")
+    u["manager_checkpoint"] = "after_workflow"
+    return u
 
 
 def evidence_enrichment_node(state: ResearchState) -> dict[str, Any]:
-    return _run_agent(state, EVIDENCE, "enrichment", "biology_evidence")
+    u = _run_agent(state, EVIDENCE, "enrichment", "biology_evidence")
+    u["manager_checkpoint"] = "after_enrichment"
+    return u
 
 
 def evidence_literature_node(state: ResearchState) -> dict[str, Any]:
-    return _run_agent(state, EVIDENCE, "literature", "biology_evidence")
+    u = _run_agent(state, EVIDENCE, "literature", "biology_evidence")
+    u["manager_checkpoint"] = "after_literature"
+    return u
 
 
 def reviewer_node(state: ResearchState) -> dict[str, Any]:
-    return _run_agent(state, REVIEWER, "review", "scientific_review")
+    u = _run_agent(state, REVIEWER, "review", "scientific_review")
+    u["manager_checkpoint"] = "after_review"
+    return u
 
 
 def report_node(state: ResearchState) -> dict[str, Any]:
@@ -416,26 +621,21 @@ def route_after_qc(state: ResearchState) -> str:
 
 
 def route_after_approval(state: ResearchState) -> str:
-    return "data_type_routing" if state.get("approval_status") == "approved" else "finish"
+    # Plan approval is mandatory; once approved, the Research Manager owns
+    # the next macro-stage decision.
+    return "research_manager" if state.get("approval_status") == "approved" else "finish"
 
 
-def route_data_type(state: ResearchState) -> str:
-    plan = state.get("research_plan", {}) or {}
-    return "upload_authorization" if (state.get("fastq_dataset_ids") or
-                                      plan.get("data_input_type") == "FASTQ") else "workflow_counts"
-
-
-def route_upload_auth(state: ResearchState) -> str:
-    return "workflow_fastq" if state.get("galaxy_authorization_id") else "supervisor_recovery"
-
-
-def route_after_workflow(state: ResearchState) -> str:
-    return ("biology_evidence_enrichment"
-            if state.get("analysis_results", {}).get("summary") else "supervisor_recovery")
-
-
-def route_after_reviewer(state: ResearchState) -> str:
-    return "supervisor_recovery" if state.get("review_verdict") == "fail" else "report_generator"
+def route_manager(state: ResearchState) -> str:
+    # The LLM can only choose values validated by _llm_manager_decision().
+    # Keep a final graph-level allow-list so malformed state cannot escape.
+    route = state.get("manager_decision", "")
+    allowed = {
+        "workflow_fastq", "workflow_counts", "data_qc", "planner",
+        "biology_evidence_enrichment", "biology_evidence_literature",
+        "scientific_reviewer", "report_generator", "supervisor_recovery", "finish",
+    }
+    return route if route in allowed else "supervisor_recovery"
 
 
 def build_state_graph() -> StateGraph:
@@ -450,6 +650,7 @@ def build_state_graph() -> StateGraph:
         "biology_evidence_literature": evidence_literature_node,
         "scientific_reviewer": reviewer_node, "report_generator": report_node,
         "supervisor_recovery": supervisor_recovery_node, "finish": finish_node,
+        "research_manager": research_manager_node,
     }.items():
         b.add_node(name, fn)
     b.set_entry_point("supervisor")
@@ -460,22 +661,44 @@ def build_state_graph() -> StateGraph:
                             {"await_user_input": "await_user_input", "human_approval": "human_approval"})
     b.add_edge("await_user_input", "data_qc")
     b.add_conditional_edges("human_approval", route_after_approval,
-                            {"data_type_routing": "data_type_routing", "finish": "finish"})
-    b.add_conditional_edges("data_type_routing", route_data_type,
-                            {"upload_authorization": "upload_authorization",
-                             "workflow_counts": "workflow_counts"})
+                            {"research_manager": "research_manager", "finish": "finish"})
+
+    # From this point onward, the macro route is selected at runtime by the
+    # Research Manager. The graph still provides a finite, auditable allow-list.
+    manager_targets = {
+        "workflow_fastq": "workflow_fastq",
+        "workflow_counts": "workflow_counts",
+        "data_qc": "data_qc",
+        "planner": "planner",
+        "biology_evidence_enrichment": "biology_evidence_enrichment",
+        "biology_evidence_literature": "biology_evidence_literature",
+        "scientific_reviewer": "scientific_reviewer",
+        "report_generator": "report_generator",
+        "supervisor_recovery": "supervisor_recovery",
+        "finish": "finish",
+    }
+    b.add_conditional_edges("research_manager", route_manager, manager_targets)
+
+    # Specialists return to the manager rather than to a hard-coded next stage.
+    for src in ("workflow_fastq", "workflow_counts",
+                "biology_evidence_enrichment", "biology_evidence_literature",
+                "scientific_reviewer"):
+        b.add_edge(src, "research_manager")
+
+    # Keep the existing human-approval and safety checkpoint for raw FASTQ.
+    # A FASTQ workflow may still interrupt before remote upload.
     b.add_conditional_edges("upload_authorization", route_upload_auth,
                             {"workflow_fastq": "workflow_fastq",
                              "supervisor_recovery": "supervisor_recovery"})
-    for src in ("workflow_fastq", "workflow_counts"):
-        b.add_conditional_edges(src, route_after_workflow,
-                                {"biology_evidence_enrichment": "biology_evidence_enrichment",
-                                 "supervisor_recovery": "supervisor_recovery"})
-    b.add_edge("biology_evidence_enrichment", "biology_evidence_literature")
-    b.add_edge("biology_evidence_literature", "scientific_reviewer")
-    b.add_conditional_edges("scientific_reviewer", route_after_reviewer,
-                            {"supervisor_recovery": "supervisor_recovery",
-                             "report_generator": "report_generator"})
+
+    # Data-type routing is now only a safety helper for explicit FASTQ upload
+    # authorization. The manager normally chooses the workflow node directly.
+    b.add_conditional_edges("data_type_routing", route_data_type,
+                            {"upload_authorization": "upload_authorization",
+                             "workflow_counts": "workflow_counts"})
+
+    # The data_type_routing node is no longer on the default approved path,
+    # but remains available for recovery/legacy checkpoints.
     b.add_edge("report_generator", "finish")
     b.add_edge("supervisor_recovery", "finish")
     b.add_edge("finish", END)
