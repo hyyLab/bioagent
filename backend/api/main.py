@@ -29,8 +29,8 @@ from backend.db.models import (
 from backend.db.models import new_id, utcnow
 from backend.events import redact
 from backend.services.tasks import (
-    authorize_upload, cancel_task, configure_runtime, decide_approval, enqueue,
-    provide_input, worker,
+    InvalidTaskInterruptState, authorize_upload, cancel_task, configure_runtime,
+    decide_approval, enqueue, provide_input, worker,
 )
 from backend.storage import safe_component, storage
 from backend.tools.registry import registry
@@ -352,7 +352,10 @@ def cancel(task_id: str) -> dict[str, Any]:
 def provide(task_id: str, body: InputRequest) -> dict[str, Any]:
     with SessionLocal() as db:
         _get_task(db, task_id)
-    return provide_input(task_id, body.answers)
+    try:
+        return provide_input(task_id, body.answers)
+    except InvalidTaskInterruptState as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.post("/api/tasks/{task_id}/authorize-upload")
