@@ -637,7 +637,7 @@ def route_manager(state: ResearchState) -> str:
     # Keep a final graph-level allow-list so malformed state cannot escape.
     route = state.get("manager_decision", "")
     allowed = {
-        "workflow_fastq", "workflow_counts", "data_qc", "planner",
+        "workflow_fastq", "workflow_counts", "upload_authorization", "data_qc", "planner",
         "biology_evidence_enrichment", "biology_evidence_literature",
         "scientific_reviewer", "report_generator", "supervisor_recovery", "finish",
     }
